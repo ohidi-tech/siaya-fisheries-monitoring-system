@@ -53,14 +53,14 @@ Allow Node.js on **Private networks** in Windows Firewall if prompted. This deve
 
 ## Public launch on Render
 
-The repository includes a Render Blueprint in `render.yaml`. It builds the frontend and serves it from the Express backend at one HTTPS URL. The Blueprint uses a paid Starter web service and a 1 GB persistent disk; the disk preserves user accounts and field records across restarts and deployments.
+The repository includes a Render Blueprint in `render.yaml`. It builds the frontend and serves it from the Express backend at one HTTPS URL using Render's free web-service plan.
 
 1. Push the project to the GitHub `main` branch.
 2. In the Render Dashboard, choose **New → Blueprint**, connect this GitHub repository, and deploy the Blueprint.
 3. Set `ADMIN_USERNAME` and a unique `ADMIN_PASSWORD` of at least 12 characters as private environment values when prompted. Never put these credentials in Git or share them in chat.
 4. After the deploy is live, open the `onrender.com` URL shown in Render. The link opens the sign-in page; users still need individual accounts created by the administrator.
 
-The built-in field collection works without MongoDB because its data is stored on the persistent disk. External data-sync integrations require their own credentials and, where applicable, a configured MongoDB connection. Server restarts sign out active users.
+This free configuration has no persistent disk. The host can sleep while idle, and accounts and field records stored on its filesystem can disappear after restarts or redeployments. Use demo data only; do not use it for real collection until durable storage is configured. External data-sync integrations also require their own credentials and, where applicable, a configured MongoDB connection. Server restarts sign out active users.
 
 ## Individual Commands
 
