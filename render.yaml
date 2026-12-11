@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: siaya-fisheries-monitoring-app
+    runtime: node
+    region: frankfurt
+    plan: starter
+    numInstances: 1
+    buildCommand: "npm ci && npm run build"
+    startCommand: "npm run server"
+    healthCheckPath: /api/health
+    disk:
+      name: fisheries-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIRECTORY
+        value: /var/data
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false

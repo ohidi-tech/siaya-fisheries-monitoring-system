@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import 'leaflet/dist/leaflet.css';
 import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import L from 'leaflet';
+import { AccountManagement, ChangePasswordForm, LoginPage } from './Auth.jsx';
 
 // Custom marker icons
 const createMarkerIcon = (color) => {
@@ -17,14 +18,71 @@ const createMarkerIcon = (color) => {
   });
 };
 
+const readApiResponse = async (response) => {
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(`Server returned ${response.status} ${response.statusText}`);
+  }
+  return response.json();
+};
+
+const collectionFormFields = {
+  bmu: [
+    { key: 'siteName', label: 'BMU / landing-site name', required: true },
+    { key: 'location', label: 'Village / location' },
+    { key: 'latitude', label: 'Latitude', type: 'number' },
+    { key: 'longitude', label: 'Longitude', type: 'number' },
+    { key: 'members', label: 'Total members', type: 'number' },
+    { key: 'women', label: 'Women members', type: 'number' },
+    { key: 'youth', label: 'Youth members', type: 'number' },
+    { key: 'production', label: 'Monthly production (tons)', type: 'number' },
+    { key: 'riskRating', label: 'Risk rating', type: 'select', options: ['Low', 'Medium', 'High'] },
+    { key: 'notes', label: 'Notes', type: 'textarea' },
+  ],
+  inspection: [
+    { key: 'siteName', label: 'BMU / site name', required: true },
+    { key: 'location', label: 'Village / location' },
+    { key: 'date', label: 'Inspection date', type: 'date' },
+    { key: 'status', label: 'Inspection result', type: 'select', options: ['Passed', 'Needs follow-up', 'Failed'] },
+    { key: 'findings', label: 'Findings and required actions', type: 'textarea' },
+  ],
+  cooperative: [
+    { key: 'name', label: 'Cooperative name', required: true },
+    { key: 'location', label: 'Village / location' },
+    { key: 'members', label: 'Total members', type: 'number' },
+    { key: 'women', label: 'Women members', type: 'number' },
+    { key: 'youth', label: 'Youth members', type: 'number' },
+    { key: 'production', label: 'Monthly production (tons)', type: 'number' },
+    { key: 'status', label: 'Status', type: 'select', options: ['Active', 'Inactive', 'Needs support'] },
+    { key: 'notes', label: 'Notes', type: 'textarea' },
+  ],
+};
+
 export default function App() {
-  const [activePage, setActivePage] = useState('dashboard');
+  const [activePage, setActivePage] = useState('collect');
+  const [authUser, setAuthUser] = useState(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authSetupRequired, setAuthSetupRequired] = useState(false);
+  const [authSetupError, setAuthSetupError] = useState('');
+  const [managedUsers, setManagedUsers] = useState([]);
+  const [authError, setAuthError] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [syncStatus, setSyncStatus] = useState(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncLogs, setSyncLogs] = useState([]);
+  const [selectedPlatform, setSelectedPlatform] = useState('team-collection');
+  const [platforms, setPlatforms] = useState([]);
+  const [collectionType, setCollectionType] = useState('bmu');
+  const [collectionForm, setCollectionForm] = useState({});
+  const [collectionRecords, setCollectionRecords] = useState([]);
+  const [collectionMessage, setCollectionMessage] = useState(null);
+  const [isSubmittingRecord, setIsSubmittingRecord] = useState(false);
+  const [bmuData, setBmuData] = useState([]);
+  const [cooperativeData, setCooperativeData] = useState([]);
+  const [inspectionData, setInspectionData] = useState([]);
 
   const menuItems = [
+    { id: 'collect', label: '📝 Field Data Collection', icon: '📝' },
     { id: 'dashboard', label: '🏠 Executive Dashboard', icon: '🏠' },
     { id: 'gis', label: '🗺 GIS Monitoring', icon: '🗺' },
     { id: 'sites', label: '🐟 Fish Drying Sites', icon: '🐟' },
@@ -34,38 +92,153 @@ export default function App() {
     { id: 'inspections', label: '📋 Inspections', icon: '📋' },
     { id: 'revenue', label: '💰 Revenue Tracking', icon: '💰' },
     { id: 'reports', label: '📄 Reports', icon: '📄' },
-    { id: 'datasync', label: '🔄 Data Sync (ODK)', icon: '🔄' },
+    { id: 'datasync', label: '🔄 Digital Data Sync', icon: '🔄' },
     { id: 'settings', label: '⚙ Settings', icon: '⚙' },
+    { id: 'users', label: '👤 User Accounts', icon: '👤' },
   ];
 
   const [sortColumn, setSortColumn] = useState('name');
   const [sortDirection, setSortDirection] = useState('asc');
 
-  const gisSites = [
-    { name: "Usenge BMU", lat: 0.47, lng: 33.96, status: "High Production", color: "#16a34a" },
-    { name: "Uhanya BMU", lat: 0.35, lng: 33.98, status: "Normal", color: "#2563eb" },
-    { name: "Wichlum BMU", lat: 0.28, lng: 34.15, status: "Inspection Due", color: "#ea580c" },
-    { name: "Luanda Kotieno", lat: 0.15, lng: 34.32, status: "Top Performer", color: "#9333ea" },
-  ];
+  useEffect(() => {
+    let active = true;
+    const checkAuthentication = async () => {
+      try {
+        const setupResponse = await fetch('/api/auth/setup-status');
+        const setup = await readApiResponse(setupResponse);
+        if (!setupResponse.ok) {
+          if (active) {
+            setAuthSetupRequired(setupResponse.status === 503);
+            setAuthSetupError(setup.error || 'Could not check administrator setup');
+          }
+          return;
+        }
+        if (!active) return;
+        setAuthSetupRequired(!setup.ready);
+        setAuthSetupError(setup.error || '');
 
-  const bmuData = [
-    { id: 1, name: "Usenge BMU", lat: 0.47, lng: 33.96, members: 156, women: 68, youth: 42, production: 45, lastInspection: "2026-08-10", riskRating: "Low" },
-    { id: 2, name: "Uhanya BMU", lat: 0.35, lng: 33.98, members: 124, women: 58, youth: 31, production: 38, lastInspection: "2026-08-08", riskRating: "Low" },
-    { id: 3, name: "Wichlum BMU", lat: 0.28, lng: 34.15, members: 189, women: 84, youth: 55, production: 52, lastInspection: "2026-07-20", riskRating: "High" },
-    { id: 4, name: "Luanda Kotieno BMU", lat: 0.15, lng: 34.32, members: 142, women: 62, youth: 38, production: 48, lastInspection: "2026-08-12", riskRating: "Low" },
-    { id: 5, name: "Bondo BMU", lat: 0.42, lng: 34.08, members: 167, women: 71, youth: 44, production: 41, lastInspection: "2026-08-05", riskRating: "Medium" },
-    { id: 6, name: "Yala BMU", lat: 0.22, lng: 34.18, members: 198, women: 91, youth: 52, production: 56, lastInspection: "2026-08-11", riskRating: "Low" },
-  ];
+        const response = await fetch('/api/auth/me');
+        if (response.ok) {
+          const result = await readApiResponse(response);
+          if (active) {
+            setAuthUser(result.user);
+            setActivePage(result.user.role === 'collector' ? 'collect' : 'dashboard');
+          }
+        } else if (active) {
+          setAuthUser(null);
+        }
+      } catch (error) {
+        if (active) setAuthSetupError(error.message);
+      } finally {
+        if (active) setAuthChecked(true);
+      }
+    };
+    checkAuthentication();
+    return () => { active = false; };
+  }, []);
+
+  const signIn = async (credentials) => {
+    const response = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(credentials),
+    });
+    const result = await readApiResponse(response);
+    if (!response.ok) throw new Error(result.error || 'Sign-in failed');
+    setAuthUser(result.user);
+    setAuthError('');
+    setActivePage(result.user.role === 'collector' ? 'collect' : 'dashboard');
+  };
+
+  const signOut = async () => {
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST' });
+      const result = await readApiResponse(response);
+      if (!response.ok) throw new Error(result.error || 'Could not end the session');
+      setAuthError('');
+      setAuthUser(null);
+      setActivePage('collect');
+      setManagedUsers([]);
+    } catch (error) {
+      setAuthError(`Sign-out failed: ${error.message}`);
+    }
+  };
+
+  const reloadManagedUsers = async () => {
+    const response = await fetch('/api/users');
+    const result = await readApiResponse(response);
+    if (!response.ok) throw new Error(result.error || 'Could not load user accounts');
+    setManagedUsers(result);
+  };
+
+  const refreshCollectionRecords = async () => {
+    const response = await fetch('/api/collection-records');
+    const records = await readApiResponse(response);
+    if (!response.ok) throw new Error(records.error || 'Could not load team submissions');
+    setCollectionRecords(records);
+  };
+
+  useEffect(() => {
+    if (!authUser) return undefined;
+    const refresh = () => refreshCollectionRecords().catch((error) => {
+      setCollectionMessage({ success: false, text: error.message });
+    });
+    refresh();
+    const timer = window.setInterval(refresh, 15000);
+    return () => window.clearInterval(timer);
+  }, [authUser]);
+
+  useEffect(() => {
+    if (!authUser || authUser.role === 'collector') return undefined;
+    const loadData = async () => {
+      const [bmus, cooperatives, inspections, logs, status, platformList, users] = await Promise.all([
+        fetch('/api/bmus').then(r => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/cooperatives').then(r => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/inspections').then(r => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/sync-logs').then(r => r.ok ? r.json() : []).catch(() => []),
+        fetch('/api/sync-status').then(r => r.ok ? r.json() : null).catch(() => null),
+        fetch('/api/platforms').then(r => r.ok ? r.json() : { platforms: [] }).catch(() => ({ platforms: [] })),
+        authUser.role === 'admin' ? fetch('/api/users').then(r => r.ok ? r.json() : []).catch(() => []) : Promise.resolve([]),
+      ]);
+
+      if (Array.isArray(bmus) && bmus.length) {
+        setBmuData(bmus.map((bmu) => ({
+          id: bmu._id || bmu.odkId,
+          name: bmu.name,
+          lat: Number(bmu.lat) || 0,
+          lng: Number(bmu.lng) || 0,
+          members: Number(bmu.members) || 0,
+          women: Number(bmu.women) || 0,
+          youth: Number(bmu.youth) || 0,
+          production: Number(bmu.production) || 0,
+          lastInspection: bmu.lastInspection ? new Date(bmu.lastInspection).toISOString().slice(0, 10) : 'Not recorded',
+          riskRating: bmu.riskRating || 'Medium',
+        })));
+      }
+      if (Array.isArray(cooperatives)) setCooperativeData(cooperatives);
+      if (Array.isArray(inspections)) setInspectionData(inspections);
+      if (Array.isArray(logs)) setSyncLogs(logs);
+      if (status) setSyncStatus(status);
+      if (Array.isArray(platformList.platforms)) setPlatforms(platformList.platforms);
+      if (Array.isArray(users)) setManagedUsers(users);
+    };
+    loadData();
+  }, [authUser]);
 
   // ODK Sync Functions
   const testOdkConnection = async () => {
     try {
-      const response = await fetch('http://localhost:5000/api/test-odk-connection', { method: 'POST' });
-      const data = await response.json();
-      alert(data.success ? '✓ ODK Connection Successful!' : '✗ Connection Failed: ' + data.error);
+      const platform = platforms.find((item) => item.id === selectedPlatform);
+      const response = await fetch(`/api/test-data-platform/${selectedPlatform}`, { method: 'POST' });
+      const data = await readApiResponse(response);
+      setSyncStatus({
+        success: data.success,
+        message: data.success ? `${platform?.label || 'Platform'} connection successful` : data.error || data.message,
+        error: data.error,
+      });
       return data.success;
     } catch (error) {
-      alert('✗ Error: Cannot reach backend server. Make sure server is running on http://localhost:5000');
+      setSyncStatus({ success: false, error: error.message || 'Cannot reach the backend server' });
       return false;
     }
   };
@@ -73,22 +246,90 @@ export default function App() {
   const syncOdkData = async () => {
     setIsSyncing(true);
     try {
-      const response = await fetch('http://localhost:5000/api/sync', { method: 'POST' });
-      const data = await response.json();
+      const response = await fetch(`/api/sync-platform/${selectedPlatform}`, { method: 'POST' });
+      const data = await readApiResponse(response);
       setSyncStatus(data);
       await fetchSyncLogs();
-      alert(`✓ Sync Completed!\nRecords Imported: ${data.recordsImported}`);
     } catch (error) {
       setSyncStatus({ success: false, error: error.message });
-      alert('✗ Sync Failed: ' + error.message);
     } finally {
       setIsSyncing(false);
     }
   };
 
+  const syncAllPlatforms = async () => {
+    setIsSyncing(true);
+    try {
+      const response = await fetch('/api/sync-all-platforms', { method: 'POST' });
+      const data = await readApiResponse(response);
+      setSyncStatus({
+        success: data.success,
+        message: `${data.configuredCount} configured platform(s) checked; ${data.unconfiguredCount} need setup.`,
+        platformResults: data.results,
+      });
+      await fetchSyncLogs();
+    } catch (error) {
+      setSyncStatus({ success: false, error: error.message });
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const submitCollectionRecord = async (event) => {
+    event.preventDefault();
+    setIsSubmittingRecord(true);
+    setCollectionMessage(null);
+    const fields = Object.fromEntries(
+      Object.entries(collectionForm)
+        .filter(([, value]) => value !== '')
+        .map(([key, value]) => {
+          const field = collectionFormFields[collectionType].find((item) => item.key === key);
+          return [key, field?.type === 'number' ? Number(value) : value];
+        })
+    );
+
+    try {
+      const response = await fetch('/api/collection-records', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: collectionType, fields }),
+      });
+      const result = await readApiResponse(response);
+      if (!response.ok) throw new Error(result.error || 'Could not save this record');
+      setCollectionRecords((records) => [result.record, ...records]);
+      setCollectionMessage({ success: true, text: 'Record saved on this team server.' });
+      setCollectionForm({});
+    } catch (error) {
+      setCollectionMessage({ success: false, text: error.message });
+    } finally {
+      setIsSubmittingRecord(false);
+    }
+  };
+
+  const downloadCollectionRecords = () => {
+    if (!collectionRecords.length) return;
+    const fieldKeys = [...new Set(collectionRecords.flatMap((record) => Object.keys(record.fields || {})))];
+    const headers = ['Submitted at', 'Record type', 'Enumerator', ...fieldKeys];
+    const rows = collectionRecords.map((record) => [
+      record.submittedAt,
+      record.type,
+      record.enumerator,
+      ...fieldKeys.map((key) => record.fields?.[key] ?? ''),
+    ]);
+    const csv = [headers, ...rows]
+      .map((row) => row.map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`).join(','))
+      .join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'siaya-fisheries-field-data.csv';
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const fetchSyncLogs = async () => {
     try {
-      const response = await fetch('http://localhost:5000/api/sync-logs');
+      const response = await fetch('/api/sync-logs');
       const data = await response.json();
       setSyncLogs(data);
     } catch (error) {
@@ -105,6 +346,23 @@ export default function App() {
     }
   };
 
+  const downloadReport = (report) => {
+    const rows = [
+      ['Siaya Fisheries Monitoring Report', report.title],
+      ['Period', report.date],
+      [],
+      ['BMU', 'Members', 'Women', 'Youth', 'Production (tons/month)', 'Risk Rating'],
+      ...bmuData.map((bmu) => [bmu.name, bmu.members, bmu.women, bmu.youth, bmu.production, bmu.riskRating]),
+    ];
+    const csv = rows.map((row) => row.map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${report.title.toLowerCase().replaceAll(' ', '-')}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const sortedBmuData = [...bmuData].sort((a, b) => {
     let aVal = a[sortColumn];
     let bVal = b[sortColumn];
@@ -114,12 +372,69 @@ export default function App() {
     return aVal < bVal ? 1 : -1;
   });
 
+  const collectedBmus = collectionRecords
+    .filter((record) => record.type === 'bmu')
+    .map((record) => ({
+      id: record.id,
+      name: record.fields.siteName,
+      lat: Number(record.fields.latitude) || 0,
+      lng: Number(record.fields.longitude) || 0,
+      members: Number(record.fields.members) || 0,
+      women: Number(record.fields.women) || 0,
+      youth: Number(record.fields.youth) || 0,
+      production: Number(record.fields.production) || 0,
+      riskRating: record.fields.riskRating || 'Not rated',
+      lastInspection: 'Not recorded',
+    }));
+  const bmusByName = new Map();
+  [...bmuData, ...collectedBmus].filter((bmu) => typeof bmu.name === 'string' && bmu.name.trim()).forEach((bmu) => {
+    bmusByName.set(bmu.name.trim().toLowerCase(), bmu);
+  });
+  const dashboardBmus = [...bmusByName.values()];
+  const cooperativeRecords = [
+    ...cooperativeData.map((item) => ({ name: item.name, members: Number(item.members) || 0, production: Number(item.production) || 0 })),
+    ...collectionRecords.filter((record) => record.type === 'cooperative').map((record) => ({
+      name: record.fields.name,
+      members: Number(record.fields.members) || 0,
+      production: Number(record.fields.production) || 0,
+    })),
+  ];
+  const cooperativesByName = new Map();
+  cooperativeRecords.filter((cooperative) => typeof cooperative.name === 'string' && cooperative.name.trim())
+    .forEach((cooperative) => cooperativesByName.set(cooperative.name.trim().toLowerCase(), cooperative));
+  const dashboardCooperatives = [...cooperativesByName.values()];
+  const dashboardInspections = [
+    ...inspectionData.map((item) => ({ site: item.site, status: item.status, date: item.date })),
+    ...collectionRecords.filter((record) => record.type === 'inspection').map((record) => ({
+      site: record.fields.siteName,
+      status: record.fields.status || 'Not assessed',
+      date: record.fields.date || record.submittedAt,
+    })),
+  ];
+  const totalMembers = dashboardBmus.reduce((sum, bmu) => sum + bmu.members, 0);
+  const totalWomen = dashboardBmus.reduce((sum, bmu) => sum + bmu.women, 0);
+  const totalProduction = dashboardBmus.reduce((sum, bmu) => sum + bmu.production, 0);
+  const womenParticipation = totalMembers ? Math.round((totalWomen / totalMembers) * 100) : 0;
+  const gpsVerifiedCount = dashboardBmus.filter((bmu) => bmu.lat !== 0 && bmu.lng !== 0).length;
+  const inspectionsNeedingAttention = dashboardInspections.filter((inspection) => /failed|follow.?up|pending|needs/i.test(inspection.status || '')).length;
+  const highRiskBmus = dashboardBmus.filter((bmu) => bmu.riskRating === 'High');
+  const sortedProduction = [...dashboardBmus].sort((a, b) => b.production - a.production);
+  const maxProduction = Math.max(...sortedProduction.map((bmu) => bmu.production), 1);
+  const latestSubmission = collectionRecords[0]?.submittedAt;
+
+  if (!authChecked) {
+    return <main className="auth-loading">Checking your sign-in…</main>;
+  }
+  if (!authUser) {
+    return <LoginPage setupRequired={authSetupRequired} setupError={authSetupError} onLogin={signIn} />;
+  }
+
   return (
-    <div style={{ display: 'flex', minHeight: '100vh', background: '#f8fafc', fontFamily: 'Arial, sans-serif' }}>
+    <div className="app-shell" style={{ display: 'flex', minHeight: '100vh', background: '#f8fafc', fontFamily: 'Arial, sans-serif' }}>
       {/* Sidebar Navigation */}
-      <aside style={{
+      <aside className="app-sidebar" style={{
         width: sidebarOpen ? '280px' : '80px',
-        background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+        background: 'linear-gradient(180deg, #123047 0%, #0f4c5c 100%)',
         color: 'white',
         padding: '20px 0',
         transition: 'width 0.3s ease',
@@ -128,13 +443,12 @@ export default function App() {
         overflow: 'auto',
         zIndex: 1000,
       }}>
-        <div style={{ padding: '20px', textAlign: 'center', borderBottom: '1px solid rgba(255,255,255,0.2)', marginBottom: '20px' }}>
-          <h2 style={{ fontSize: '1.5em', margin: '0 0 5px 0' }}>🎣</h2>
-          {sidebarOpen && <p style={{ fontSize: '0.85em', margin: '5px 0 0 0' }}>Siaya Fisheries</p>}
-        </div>
-
         <nav style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-          {menuItems.map((item) => (
+          {menuItems.filter((item) => {
+            if (authUser.role === 'collector') return item.id === 'collect';
+            if (authUser.role === 'executive') return item.id === 'dashboard';
+            return true;
+          }).map((item) => (
             <button
               key={item.id}
               onClick={() => setActivePage(item.id)}
@@ -179,7 +493,7 @@ export default function App() {
       </aside>
 
       {/* Main Content */}
-      <main style={{
+      <main className="app-main" style={{
         marginLeft: sidebarOpen ? '280px' : '80px',
         flex: 1,
         padding: '30px',
@@ -187,42 +501,247 @@ export default function App() {
         overflowY: 'auto',
       }}>
         {/* Header */}
-        <div style={{ marginBottom: '30px', paddingBottom: '20px', borderBottom: '2px solid #e2e8f0' }}>
-          <p style={{ color: '#64748b', marginBottom: '2px', fontSize: '0.95em', fontWeight: '500', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Siaya County Government</p>
-          <p style={{ color: '#0f172a', marginBottom: '8px', fontSize: '0.9em', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Department of Fisheries</p>
-          <h1 style={{ color: '#0f172a', marginBottom: '0', fontSize: '1.8em', fontWeight: '700' }}>Fish Drying Cooperative Monitoring System</h1>
-        </div>
+      <header className="app-topbar">
+        <div className="app-brand-lockup">
+          <img className="app-brand-logo" src="/siaya-county-logo-cropped.png" alt="Siaya County Government logo" />
+          <div>
+            <p className="app-brand-kicker">SIAYA COUNTY · DEPARTMENT OF FISHERIES</p>
+            <h1 className="app-brand-title">Fish Monitoring App</h1>
+          </div>
+          </div>
+        <div className="app-topbar-actions">
+          <div className="app-user-summary">
+            <strong>{authUser.username}</strong>
+            <span>{authUser.role}</span>
+          </div>
+          <button className="app-sign-out" onClick={signOut}>Sign out</button>
+          </div>
+      </header>
+      {authError && <p className="app-auth-error" role="alert">{authError}</p>}
+
+        {activePage === 'collect' && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,420px),1fr))', gap: '20px' }}>
+            <section style={{ background: 'white', padding: '22px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
+              <h2>Field Data Collection</h2>
+              <p style={{ margin: '8px 0 18px', color: '#475569' }}>
+                This built-in form works without ODK credentials. Submissions are saved on this computer and shared with teammates connected to this server.
+              </p>
+              <div style={{ marginBottom: '18px', padding: '12px', borderRadius: '8px', background: '#eff6ff', color: '#1e3a8a' }}>
+                <strong>Share with your team:</strong> Keep this app running, find this computer's IPv4 address with <code>ipconfig</code>, then have teammates on the same Wi-Fi open <code>http://YOUR-IP:5173</code> on their phones or computers.
+              </div>
+              <form onSubmit={submitCollectionRecord}>
+                <label className="collection-record-type-label">
+                  Record type
+                  <select
+                    className="collection-record-type-select"
+                    value={collectionType}
+                    onChange={(event) => {
+                      setCollectionType(event.target.value);
+                      setCollectionForm({});
+                    }}
+                  >
+                    <option value="bmu">BMU / Landing site</option>
+                    <option value="inspection">Site inspection</option>
+                    <option value="cooperative">Cooperative</option>
+                  </select>
+                  <span className="collection-record-type-help">
+                    Choose the record category. The fields below update to match it.
+                  </span>
+                </label>
+                <p style={{ margin: '0 0 14px', color: '#475569' }}>Enumerator account: <strong>{authUser.username}</strong></p>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: '12px' }}>
+                  {collectionFormFields[collectionType].map((field) => (
+                    <label key={field.key} style={{ display: 'block', marginBottom: '4px', fontWeight: '600' }}>
+                      {field.label}{field.required ? ' *' : ''}
+                      {field.type === 'textarea' ? (
+                        <textarea
+                          required={field.required}
+                          maxLength="4000"
+                          value={collectionForm[field.key] || ''}
+                          onChange={(event) => setCollectionForm((form) => ({ ...form, [field.key]: event.target.value }))}
+                          rows="3"
+                          style={{ display: 'block', width: '100%', marginTop: '6px', padding: '11px', border: '1px solid #cbd5e1', borderRadius: '7px', font: 'inherit' }}
+                        />
+                      ) : field.type === 'select' ? (
+                        <select
+                          value={collectionForm[field.key] || ''}
+                          onChange={(event) => setCollectionForm((form) => ({ ...form, [field.key]: event.target.value }))}
+                          style={{ display: 'block', width: '100%', marginTop: '6px', padding: '11px', border: '1px solid #cbd5e1', borderRadius: '7px', background: 'white' }}
+                        >
+                          <option value="">Select</option>
+                          {field.options.map((option) => <option key={option} value={option}>{option}</option>)}
+                        </select>
+                      ) : (
+                        <input
+                          required={field.required}
+                          type={field.type || 'text'}
+                          step={field.type === 'number' ? 'any' : undefined}
+                          value={collectionForm[field.key] || ''}
+                          onChange={(event) => setCollectionForm((form) => ({ ...form, [field.key]: event.target.value }))}
+                          style={{ display: 'block', width: '100%', marginTop: '6px', padding: '11px', border: '1px solid #cbd5e1', borderRadius: '7px' }}
+                        />
+                      )}
+                    </label>
+                  ))}
+                </div>
+                <button
+                  type="submit"
+                  disabled={isSubmittingRecord}
+                  style={{ width: '100%', marginTop: '18px', padding: '13px', border: 'none', borderRadius: '8px', background: isSubmittingRecord ? '#94a3b8' : '#16a34a', color: 'white', fontWeight: '700', fontSize: '1em', cursor: isSubmittingRecord ? 'wait' : 'pointer' }}
+                >
+                  {isSubmittingRecord ? 'Saving…' : 'Save field record'}
+                </button>
+              </form>
+              {collectionMessage && (
+                <p role="status" style={{ marginTop: '14px', color: collectionMessage.success ? '#166534' : '#991b1b', background: collectionMessage.success ? '#dcfce7' : '#fee2e2', padding: '12px', borderRadius: '7px' }}>
+                  {collectionMessage.text}
+                </p>
+              )}
+            </section>
+
+            <section style={{ background: 'white', padding: '22px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)', minWidth: 0 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                <div>
+                  <h2>Team Submissions</h2>
+                  <p style={{ marginTop: '5px', color: '#64748b' }}>{collectionRecords.length} record{collectionRecords.length === 1 ? '' : 's'} saved</p>
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => refreshCollectionRecords().catch((error) => setCollectionMessage({ success: false, text: error.message }))}
+                    style={{ padding: '10px 14px', border: '1px solid #cbd5e1', borderRadius: '7px', background: 'white', color: '#334155', fontWeight: '600', cursor: 'pointer' }}
+                  >
+                    Refresh
+                  </button>
+                  <button
+                    type="button"
+                    onClick={downloadCollectionRecords}
+                    disabled={!collectionRecords.length}
+                    style={{ padding: '10px 14px', border: 'none', borderRadius: '7px', background: collectionRecords.length ? '#2563eb' : '#94a3b8', color: 'white', fontWeight: '600', cursor: collectionRecords.length ? 'pointer' : 'not-allowed' }}
+                  >
+                    Download CSV
+                  </button>
+                </div>
+              </div>
+              <div style={{ marginTop: '16px', overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: '520px' }}>
+                  <thead>
+                    <tr style={{ textAlign: 'left', background: '#f1f5f9' }}>
+                      <th style={{ padding: '10px' }}>Date</th>
+                      <th style={{ padding: '10px' }}>Type / Site</th>
+                      <th style={{ padding: '10px' }}>Enumerator</th>
+                      <th style={{ padding: '10px' }}>Summary</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {collectionRecords.slice(0, 30).map((record) => (
+                      <tr key={record.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '10px', whiteSpace: 'nowrap' }}>{new Date(record.submittedAt).toLocaleString()}</td>
+                        <td style={{ padding: '10px' }}>
+                          <strong>{record.type}</strong><br />
+                          {record.fields.siteName || record.fields.name}
+                        </td>
+                        <td style={{ padding: '10px' }}>{record.enumerator}</td>
+                        <td style={{ padding: '10px' }}>{record.fields.status || record.fields.production || record.fields.riskRating || '—'}</td>
+                      </tr>
+                    ))}
+                    {!collectionRecords.length && (
+                      <tr><td colSpan="4" style={{ padding: '22px', textAlign: 'center', color: '#64748b' }}>No submissions yet. Save your first field record.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              {collectionRecords.length > 30 && <p style={{ marginTop: '10px', color: '#64748b' }}>Showing the 30 newest submissions. Download CSV for all records.</p>}
+            </section>
+          </div>
+        )}
 
         {/* Dashboard Page */}
         {activePage === 'dashboard' && (
-          <div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: '15px', marginBottom: '30px' }}>
-              <Card title="Registered Cooperatives" value="28" color="#2563eb" />
-              <Card title="Active BMUs" value="17" color="#16a34a" />
-              <Card title="Fish Processed" value="12.4 Tons" color="#ea580c" />
-              <Card title="Production Value" value="KES 7.9M" color="#9333ea" />
-              <Card title="Women Beneficiaries" value="1,246" color="#16a34a" />
-              <Card title="Youth Beneficiaries" value="892" color="#2563eb" />
+          <div style={{ display: 'grid', gap: '20px' }}>
+            <section style={{ padding: '24px', borderRadius: '16px', color: 'white', background: 'linear-gradient(120deg,#0f766e,#1d4ed8)', boxShadow: '0 12px 30px rgba(30,64,175,0.18)' }}>
+              <p style={{ margin: '0 0 7px', opacity: 0.85, fontWeight: '700', letterSpacing: '0.08em', textTransform: 'uppercase' }}>County overview</p>
+              <h2 style={{ margin: '0 0 8px', fontSize: '1.7rem' }}>Fisheries performance at a glance</h2>
+              <p style={{ margin: 0, opacity: 0.9 }}>
+                {collectionRecords.length} field submission{collectionRecords.length === 1 ? '' : 's'} received
+                {latestSubmission ? ` · Latest update ${new Date(latestSubmission).toLocaleString()}` : ' · Waiting for the first field submission'}
+              </p>
+            </section>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,190px),1fr))', gap: '14px' }}>
+              {[
+                { title: 'BMUs reporting', value: dashboardBmus.length, detail: 'Distinct BMU / landing-site records', color: '#0f766e' },
+                { title: 'Cooperatives recorded', value: dashboardCooperatives.length, detail: 'Cooperative submissions and synced records', color: '#2563eb' },
+                { title: 'BMU members reported', value: totalMembers.toLocaleString(), detail: `${totalWomen.toLocaleString()} women (${womenParticipation}%)`, color: '#9333ea' },
+                { title: 'Monthly production', value: `${totalProduction.toLocaleString()} t`, detail: 'Reported across BMUs', color: '#ea580c' },
+                { title: 'Inspections recorded', value: dashboardInspections.length, detail: `${inspectionsNeedingAttention} needing attention`, color: '#2563eb' },
+                { title: 'High-risk BMUs', value: highRiskBmus.length, detail: 'From recorded risk ratings', color: '#dc2626' },
+              ].map((metric) => (
+                <article key={metric.title} style={{ background: 'white', padding: '18px', borderRadius: '12px', borderTop: `4px solid ${metric.color}`, boxShadow: '0 4px 16px rgba(15,23,42,0.06)' }}>
+                  <p style={{ margin: 0, color: '#64748b', fontSize: '0.9rem', fontWeight: '600' }}>{metric.title}</p>
+                  <p style={{ margin: '10px 0 5px', color: '#0f172a', fontSize: '1.8rem', fontWeight: '800' }}>{metric.value}</p>
+                  <p style={{ margin: 0, color: '#64748b', fontSize: '0.82rem' }}>{metric.detail}</p>
+                </article>
+              ))}
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(350px,1fr))', gap: '20px' }}>
-              <div style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
-                <h3>Top Performing Cooperatives</h3>
-                <ul style={{ marginTop: '15px' }}>
-                  <li>🥇 Usenge Fish Processors Cooperative</li>
-                  <li>🥈 Uhanya Women Fish Dryers Cooperative</li>
-                  <li>🥉 Bondo Fisheries Cooperative</li>
-                  <li>🏅 Rarieda Fish Traders Cooperative</li>
-                </ul>
-              </div>
-              <div style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
-                <h3>County Alerts</h3>
-                <ul style={{ marginTop: '15px' }}>
-                  <li style={{ color: '#ea580c' }}>⚠ Wichlum BMU inspection overdue</li>
-                  <li style={{ color: '#16a34a' }}>✓ Luanda Kotieno exceeded target</li>
-                  <li style={{ color: '#2563eb' }}>✓ 91% GPS verification coverage</li>
-                </ul>
-              </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,330px),1fr))', gap: '18px' }}>
+              <section style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 4px 16px rgba(15,23,42,0.06)' }}>
+                <h3 style={{ margin: '0 0 18px', color: '#0f172a' }}>Reporting coverage</h3>
+                <div style={{ marginBottom: '18px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '7px', color: '#334155' }}>
+                    <span>BMUs with GPS coordinates</span><strong>{dashboardBmus.length ? Math.round((gpsVerifiedCount / dashboardBmus.length) * 100) : 0}%</strong>
+                  </div>
+                  <div style={{ height: '10px', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
+                    <div style={{ height: '100%', width: `${dashboardBmus.length ? (gpsVerifiedCount / dashboardBmus.length) * 100 : 0}%`, background: '#0f766e' }} />
+                  </div>
+                  <small style={{ color: '#64748b' }}>{gpsVerifiedCount} of {dashboardBmus.length} recorded BMUs</small>
+                </div>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '7px', color: '#334155' }}>
+                    <span>Women among BMU members</span><strong>{womenParticipation}%</strong>
+                  </div>
+                  <div style={{ height: '10px', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
+                    <div style={{ height: '100%', width: `${Math.min(womenParticipation, 100)}%`, background: '#9333ea' }} />
+                  </div>
+                  <small style={{ color: '#64748b' }}>{totalWomen.toLocaleString()} of {totalMembers.toLocaleString()} reported members</small>
+                </div>
+              </section>
+
+              <section style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 4px 16px rgba(15,23,42,0.06)' }}>
+                <h3 style={{ margin: '0 0 14px', color: '#0f172a' }}>Production by BMU</h3>
+                {sortedProduction.length ? sortedProduction.slice(0, 6).map((bmu) => (
+                  <div key={bmu.id || bmu.name} style={{ display: 'grid', gridTemplateColumns: 'minmax(90px,130px) 1fr auto', alignItems: 'center', gap: '10px', marginTop: '13px' }}>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#334155' }}>{bmu.name}</span>
+                    <div style={{ height: '12px', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
+                      <div style={{ height: '100%', width: `${Math.min(100, (bmu.production / maxProduction) * 100)}%`, background: bmu.riskRating === 'High' ? '#dc2626' : '#2563eb' }} />
+                    </div>
+                    <strong style={{ color: '#0f172a' }}>{bmu.production} t</strong>
+                  </div>
+                )) : <p style={{ margin: 0, color: '#64748b' }}>No production records yet. Submit BMU data to populate this chart.</p>}
+              </section>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,330px),1fr))', gap: '18px' }}>
+              <section style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 4px 16px rgba(15,23,42,0.06)' }}>
+                <h3 style={{ margin: '0 0 14px', color: '#0f172a' }}>Priority attention</h3>
+                {highRiskBmus.length || inspectionsNeedingAttention ? (
+                  <ul style={{ margin: 0, paddingLeft: '20px', color: '#9a3412' }}>
+                    {highRiskBmus.map((bmu) => <li key={bmu.id || bmu.name} style={{ marginBottom: '7px' }}>{bmu.name}: high risk rating</li>)}
+                    {dashboardInspections.filter((inspection) => /failed|follow.?up|pending|needs/i.test(inspection.status || '')).slice(0, 8).map((inspection, index) => (
+                      <li key={`${inspection.site}-${index}`} style={{ marginBottom: '7px' }}>{inspection.site || 'Site'}: {inspection.status}</li>
+                    ))}
+                  </ul>
+                ) : <p style={{ margin: 0, color: '#64748b' }}>No outstanding risk or inspection alerts in the available records.</p>}
+              </section>
+              <section style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 4px 16px rgba(15,23,42,0.06)' }}>
+                <h3 style={{ margin: '0 0 14px', color: '#0f172a' }}>Data quality snapshot</h3>
+                <p style={{ margin: '0 0 10px', color: '#334155' }}>Inspections needing attention: <strong>{inspectionsNeedingAttention}</strong></p>
+                <p style={{ margin: '0 0 10px', color: '#334155' }}>Records visible to this account: <strong>{collectionRecords.length.toLocaleString()}</strong></p>
+                <p style={{ margin: 0, color: '#64748b', fontSize: '0.9rem' }}>
+                  {latestSubmission ? `Last field update: ${new Date(latestSubmission).toLocaleString()}` : 'No field submissions received yet.'}
+                </p>
+              </section>
             </div>
           </div>
         )}
@@ -237,7 +756,13 @@ export default function App() {
                   url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                   attribution='&copy; OpenStreetMap contributors'
                 />
-                {gisSites.map((site, index) => (
+                {dashboardBmus.filter((bmu) => bmu.lat !== 0 && bmu.lng !== 0).map((bmu) => ({
+                  name: bmu.name,
+                  lat: bmu.lat,
+                  lng: bmu.lng,
+                  status: bmu.riskRating === 'High' ? 'Inspection Due' : bmu.production >= 50 ? 'High Production' : 'Normal',
+                  color: bmu.riskRating === 'High' ? '#ea580c' : bmu.production >= 50 ? '#16a34a' : '#2563eb',
+                })).map((site, index) => (
                   <Marker
                     key={index}
                     position={[site.lat, site.lng]}
@@ -256,6 +781,9 @@ export default function App() {
                 ))}
               </MapContainer>
             </div>
+            {!dashboardBmus.some((bmu) => bmu.lat !== 0 && bmu.lng !== 0) && (
+              <p style={{ margin: '12px 0 0', color: '#64748b' }}>No verified BMU coordinates have been submitted yet.</p>
+            )}
           </div>
         )}
 
@@ -296,12 +824,22 @@ export default function App() {
           <div style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
             <h2>👥 Cooperatives Directory</h2>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(300px,1fr))', gap: '20px', marginTop: '15px' }}>
-              {['Usenge Fish Processors', 'Uhanya Women Fish Dryers', 'Bondo Fisheries', 'Rarieda Fish Traders'].map((coop, idx) => (
+              {(cooperativeData.length ? cooperativeData.map((coop) => ({
+                name: coop.name,
+                members: coop.members,
+                production: coop.production,
+                status: coop.status || 'Active',
+              })) : [
+                { name: 'Usenge Fish Processors', members: 45, production: 200, status: 'Active' },
+                { name: 'Uhanya Women Fish Dryers', members: 55, production: 230, status: 'Active' },
+                { name: 'Bondo Fisheries', members: 65, production: 260, status: 'Active' },
+                { name: 'Rarieda Fish Traders', members: 75, production: 290, status: 'Active' },
+              ]).map((coop, idx) => (
                 <div key={idx} style={{ background: '#f8f9fa', padding: '15px', borderRadius: '8px', borderLeft: '4px solid #2563eb' }}>
-                  <h4 style={{ marginTop: '0' }}>{coop} Cooperative</h4>
-                  <p style={{ marginBottom: '8px' }}><strong>Members:</strong> {45 + idx * 10}</p>
-                  <p style={{ marginBottom: '8px' }}><strong>Production:</strong> {200 + idx * 30} tons/month</p>
-                  <p style={{ marginBottom: '0' }}><strong>Status:</strong> <span style={{ color: '#16a34a', fontWeight: 'bold' }}>Active</span></p>
+                  <h4 style={{ marginTop: '0' }}>{coop.name} Cooperative</h4>
+                  <p style={{ marginBottom: '8px' }}><strong>Members:</strong> {coop.members}</p>
+                  <p style={{ marginBottom: '8px' }}><strong>Production:</strong> {coop.production} tons/month</p>
+                  <p style={{ marginBottom: '0' }}><strong>Status:</strong> <span style={{ color: '#16a34a', fontWeight: 'bold' }}>{coop.status}</span></p>
                 </div>
               ))}
             </div>
@@ -354,10 +892,23 @@ export default function App() {
         {activePage === 'analytics' && (
           <div style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
             <h2>📈 Performance Analytics</h2>
-            <div style={{ marginTop: '20px', padding: '30px', background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)', color: 'white', borderRadius: '8px', textAlign: 'center' }}>
-              <p style={{ fontSize: '1.2em', margin: '0' }}>📊 Advanced Analytics Dashboard</p>
-              <p style={{ marginTop: '10px', opacity: 0.9 }}>Performance trends, production metrics, and compliance tracking</p>
-              <p style={{ marginTop: '15px', fontSize: '0.9em' }}>Data visualization features ready for integration</p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: '15px', marginTop: '20px' }}>
+              <Card title="Total Members" value={bmuData.reduce((sum, bmu) => sum + bmu.members, 0)} color="#2563eb" />
+              <Card title="Women Members" value={bmuData.reduce((sum, bmu) => sum + bmu.women, 0)} color="#16a34a" />
+              <Card title="Youth Members" value={bmuData.reduce((sum, bmu) => sum + bmu.youth, 0)} color="#9333ea" />
+              <Card title="Average Production" value={`${Math.round(bmuData.reduce((sum, bmu) => sum + bmu.production, 0) / (bmuData.length || 1))} tons`} color="#ea580c" />
+            </div>
+            <div style={{ marginTop: '20px', padding: '20px', background: '#f8fafc', borderRadius: '8px' }}>
+              <h3>Production by BMU</h3>
+              {bmuData.map((bmu) => (
+                <div key={bmu.id || bmu.name} style={{ display: 'grid', gridTemplateColumns: '180px 1fr 70px', alignItems: 'center', gap: '10px', marginTop: '12px' }}>
+                  <span>{bmu.name}</span>
+                  <div style={{ height: '18px', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
+                    <div style={{ height: '100%', width: `${Math.min(100, bmu.production * 2)}%`, background: bmu.riskRating === 'High' ? '#ea580c' : '#2563eb' }} />
+                  </div>
+                  <strong>{bmu.production} t</strong>
+                </div>
+              ))}
             </div>
           </div>
         )}
@@ -367,12 +918,17 @@ export default function App() {
           <div style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
             <h2>📋 Inspections & Compliance</h2>
             <div style={{ marginTop: '15px' }}>
-              {[
+              {(inspectionData.length ? inspectionData.map((item) => ({
+                site: item.site,
+                date: item.date ? new Date(item.date).toISOString().slice(0, 10) : 'Not recorded',
+                inspector: item.inspector,
+                status: item.status,
+              })) : [
                 { site: 'Usenge BMU', date: '2026-08-10', inspector: 'John Doe', status: 'Passed' },
                 { site: 'Uhanya BMU', date: '2026-08-08', inspector: 'Jane Smith', status: 'Passed' },
                 { site: 'Wichlum BMU', date: '2026-07-25', inspector: 'Peter Omondi', status: 'Failed - Retesting' },
                 { site: 'Luanda Kotieno', date: '2026-08-12', inspector: 'Mary Kipchoge', status: 'Pending' },
-              ].map((inspection, idx) => (
+              ]).map((inspection, idx) => (
                 <div key={idx} style={{ background: '#f8f9fa', padding: '15px', marginBottom: '10px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
                     <h4 style={{ marginTop: '0', marginBottom: '5px' }}>{inspection.site}</h4>
@@ -424,7 +980,7 @@ export default function App() {
                   <p style={{ fontSize: '2em', margin: '0 0 10px 0' }}>{report.icon}</p>
                   <h4 style={{ marginTop: '0', marginBottom: '5px' }}>{report.title}</h4>
                   <p style={{ color: '#666', marginBottom: '15px', fontSize: '0.9em' }}>{report.date}</p>
-                  <button style={{ background: '#2563eb', color: 'white', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontSize: '0.9em' }}>Download</button>
+                  <button onClick={() => downloadReport(report)} style={{ background: '#2563eb', color: 'white', border: 'none', padding: '8px 16px', borderRadius: '6px', cursor: 'pointer', fontSize: '0.9em' }}>Download CSV</button>
                 </div>
               ))}
             </div>
@@ -434,16 +990,32 @@ export default function App() {
         {/* Data Sync Page */}
         {activePage === 'datasync' && (
           <div style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
-            <h2>🔄 Data Synchronization (ODK/KoboToolbox)</h2>
+            <h2>🔄 Digital Data Collection Synchronization</h2>
+
+            <div style={{ marginTop: '15px', marginBottom: '20px' }}>
+              <label htmlFor="platform-select" style={{ display: 'block', marginBottom: '8px', fontWeight: '600' }}>Data collection platform</label>
+              <select
+                id="platform-select"
+                value={selectedPlatform}
+                onChange={(event) => setSelectedPlatform(event.target.value)}
+                style={{ width: '100%', maxWidth: '420px', padding: '12px', borderRadius: '8px', border: '1px solid #cbd5e1', background: 'white' }}
+              >
+                {platforms.map((platform) => (
+                  <option key={platform.id} value={platform.id}>
+                    {platform.label} {platform.configured ? '✓ Configured' : '— Not configured'}
+                  </option>
+                ))}
+              </select>
+            </div>
             
             <div style={{ marginTop: '20px', padding: '20px', background: '#f0f9ff', borderRadius: '8px', borderLeft: '4px solid #2563eb', marginBottom: '20px' }}>
               <h3 style={{ marginTop: '0' }}>Data Pipeline</h3>
               <div style={{ fontSize: '0.9em', color: '#333' }}>
                 <p style={{ margin: '8px 0' }}>📱 <strong>Enumerators</strong> collect data in the field</p>
                 <p style={{ margin: '8px 0' }}>↓</p>
-                <p style={{ margin: '8px 0' }}>🔗 <strong>ODK/KoboToolbox</strong> platform stores submissions</p>
+                <p style={{ margin: '8px 0' }}>🔗 <strong>ODK, Kobo, SurveyCTO, ONA or Google Sheets</strong> stores submissions</p>
                 <p style={{ margin: '8px 0' }}>↓</p>
-                <p style={{ margin: '8px 0' }}>💾 <strong>MongoDB Database</strong> stores synced data</p>
+                <p style={{ margin: '8px 0' }}>💾 <strong>Team server</strong> saves submissions (local file; MongoDB optional)</p>
                 <p style={{ margin: '8px 0' }}>↓</p>
                 <p style={{ margin: '8px 0' }}>📊 <strong>Dashboard</strong> displays analytics & reports</p>
               </div>
@@ -454,7 +1026,7 @@ export default function App() {
                 onClick={testOdkConnection}
                 style={{ background: '#2563eb', color: 'white', border: 'none', padding: '15px', borderRadius: '8px', cursor: 'pointer', fontSize: '1em', fontWeight: '600', transition: 'all 0.3s' }}
               >
-                🔗 Test ODK Connection
+                🔗 Test Selected Platform
               </button>
               <button
                 onClick={syncOdkData}
@@ -462,6 +1034,13 @@ export default function App() {
                 style={{ background: isSyncing ? '#ccc' : '#16a34a', color: 'white', border: 'none', padding: '15px', borderRadius: '8px', cursor: isSyncing ? 'not-allowed' : 'pointer', fontSize: '1em', fontWeight: '600', transition: 'all 0.3s' }}
               >
                 {isSyncing ? '⏳ Syncing...' : '🔄 Start Full Sync'}
+              </button>
+              <button
+                onClick={syncAllPlatforms}
+                disabled={isSyncing}
+                style={{ background: isSyncing ? '#ccc' : '#9333ea', color: 'white', border: 'none', padding: '15px', borderRadius: '8px', cursor: isSyncing ? 'not-allowed' : 'pointer', fontSize: '1em', fontWeight: '600', transition: 'all 0.3s' }}
+              >
+                🌐 Sync All Platforms
               </button>
               <button
                 onClick={fetchSyncLogs}
@@ -472,14 +1051,39 @@ export default function App() {
             </div>
 
             {syncStatus && (
-              <div style={{ background: syncStatus.success ? '#c6f6d5' : '#fecaca', padding: '15px', borderRadius: '8px', marginBottom: '20px', borderLeft: `4px solid ${syncStatus.success ? '#16a34a' : '#dc2626'}` }}>
-                <p style={{ margin: '0 0 8px 0', fontWeight: '600', color: syncStatus.success ? '#166534' : '#7f1d1d' }}>
-                  {syncStatus.success ? '✓ Sync Successful' : '✗ Sync Failed'}
+              <div style={{
+                background: syncStatus.platformResults ? '#eff6ff' : (syncStatus.success === true || syncStatus.status === 'completed') ? '#c6f6d5' : syncStatus.status === 'never_synced' ? '#e0f2fe' : '#fecaca',
+                padding: '15px',
+                borderRadius: '8px',
+                marginBottom: '20px',
+                borderLeft: `4px solid ${syncStatus.platformResults ? '#2563eb' : (syncStatus.success === true || syncStatus.status === 'completed') ? '#16a34a' : syncStatus.status === 'never_synced' ? '#2563eb' : '#dc2626'}`
+              }}>
+                <p style={{ margin: '0 0 8px 0', fontWeight: '600', color: syncStatus.platformResults ? '#1e40af' : (syncStatus.success === true || syncStatus.status === 'completed') ? '#166534' : syncStatus.status === 'never_synced' ? '#1e40af' : '#7f1d1d' }}>
+                  {syncStatus.platformResults ? 'Platform check complete' : (syncStatus.success === true || syncStatus.status === 'completed') ? '✓ Sync Successful' : syncStatus.status === 'never_synced' ? 'Sync Status' : '✗ Sync Failed'}
                 </p>
-                <p style={{ margin: '0 0 8px 0', color: syncStatus.success ? '#166534' : '#7f1d1d' }}>
-                  {syncStatus.message || syncStatus.error}
+                <p style={{ margin: '0 0 8px 0', color: syncStatus.platformResults ? '#1e40af' : (syncStatus.success === true || syncStatus.status === 'completed') ? '#166534' : syncStatus.status === 'never_synced' ? '#1e40af' : '#7f1d1d' }}>
+                  {syncStatus.message || syncStatus.error || syncStatus.details}
                 </p>
-                {syncStatus.recordsImported && <p style={{ margin: '0', color: syncStatus.success ? '#166534' : '#7f1d1d' }}>📊 Records Imported: {syncStatus.recordsImported}</p>}
+                {typeof syncStatus.recordsImported === 'number' && <p style={{ margin: '0', color: syncStatus.success ? '#166534' : '#7f1d1d' }}>📊 Records Imported: {syncStatus.recordsImported}</p>}
+                {syncStatus.platformResults && (
+                  <div style={{ marginTop: '10px', display: 'grid', gap: '6px' }}>
+                    {syncStatus.platformResults.map((result) => {
+                      const needsSetup = result.message === 'Not configured';
+                      const color = result.success ? '#166534' : needsSetup ? '#64748b' : '#b91c1c';
+                      const text = result.success
+                        ? `${result.recordsImported || 0} records imported`
+                        : needsSetup
+                          ? 'Needs setup — add its connection values to .env'
+                          : result.error || result.message;
+                      return (
+                        <div key={result.provider} style={{ color, display: 'flex', gap: '7px' }}>
+                          <span aria-hidden="true">{result.success ? '✓' : needsSetup ? '○' : '✗'}</span>
+                          <span><strong>{result.label}:</strong> {text}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
@@ -520,14 +1124,18 @@ export default function App() {
             <div style={{ marginTop: '30px', padding: '15px', background: '#f0f9ff', borderRadius: '8px', borderLeft: '4px solid #2563eb' }}>
               <h3 style={{ marginTop: '0' }}>Setup Instructions</h3>
               <ol style={{ marginBottom: '0' }}>
-                <li><strong>Create .env file:</strong> Copy .env.example to .env</li>
-                <li><strong>Add credentials:</strong> Enter your ODK/KoboToolbox username and password</li>
-                <li><strong>Start server:</strong> Run <code style={{ background: '#e0e0e0', padding: '2px 6px', borderRadius: '3px' }}>npm run server</code></li>
-                <li><strong>Test connection:</strong> Click "Test ODK Connection"</li>
-                <li><strong>Sync data:</strong> Click "Start Full Sync" to import all form submissions</li>
+                <li><strong>Collect without setup:</strong> Use the Field Data Collection page; no platform credentials or MongoDB are needed</li>
+                <li><strong>For team sharing:</strong> Keep the app running on the host computer and share its IPv4 address with teammates on the same Wi-Fi</li>
+                <li><strong>For Kobo:</strong> Configure its server URL, API token and project asset UID in the server environment; use MongoDB for persistent imported dashboard records</li>
+                <li><strong>Restart after configuration:</strong> Run <code style={{ background: '#e0e0e0', padding: '2px 6px', borderRadius: '3px' }}>npm run dev-full</code></li>
+                <li><strong>Test or sync:</strong> Select the configured platform, then use the connection or sync buttons</li>
               </ol>
             </div>
           </div>
+        )}
+
+        {activePage === 'users' && authUser.role === 'admin' && (
+          <AccountManagement users={managedUsers} onReload={reloadManagedUsers} />
         )}
 
         {/* Settings Page */}
@@ -552,20 +1160,23 @@ export default function App() {
               </div>
 
               <div style={{ marginBottom: '20px', paddingBottom: '20px', borderBottom: '1px solid #e0e0e0' }}>
-                <h3>User Management</h3>
-                <p>Current User: Fisheries Monitoring Officer</p>
-                <p>Email: officer@siaya.gov.ke</p>
-                <button style={{ background: '#2563eb', color: 'white', border: 'none', padding: '10px 20px', borderRadius: '6px', cursor: 'pointer' }}>Change Password</button>
+                <h3>Account security</h3>
+                <p>Signed in as <strong>{authUser.username}</strong> ({authUser.role}).</p>
+                <ChangePasswordForm />
               </div>
 
               <div>
                 <h3>About</h3>
-                <p>Siaya Fisheries Monitoring System v1.0</p>
-                <p>© 2026 Siaya County Government</p>
+                <p>Fish Monitoring App · Siaya County Fisheries</p>
               </div>
             </div>
           </div>
         )}
+        <footer className="app-attribution">
+          <span>Designed by</span>
+          <img src="/arising-tech-logo.jpg" alt="Arising Tech Consultancy Ltd logo" />
+          <strong>Arising Tech Consultancy Ltd</strong>
+        </footer>
       </main>
     </div>
   );

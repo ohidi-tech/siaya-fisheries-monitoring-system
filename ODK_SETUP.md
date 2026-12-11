@@ -1,247 +1,83 @@
-# ODK/KoboToolbox Integration Setup Guide
+# KoboToolbox and Field Collection Setup
 
-## Overview
+## Two different links
 
-The Fisheries Monitoring System integrates with ODK/KoboToolbox to automatically collect and sync data from field enumerators into the dashboard.
+- **Team dashboard/app:** share the host computer's LAN URL, for example `http://192.168.0.101:5173`. Teammates must be on the same trusted Wi-Fi/LAN.
+- **Kobo form:** share the deployed form's Enketo web-form link or QR code from KoboToolbox, or have enumerators open the form in KoboCollect. The app URL is not the Kobo form URL.
 
-### Data Flow Architecture
-```
-📱 Enumerators (Field Level)
-       ↓
-🔗 ODK/KoboToolbox (Data Collection)
-       ↓
-💾 MongoDB Database (Data Storage)
-       ↓
-📊 Dashboard (Analytics & Reports)
-```
+The current development server is for a local demonstration and trusted LAN use. Do not expose it directly to the public internet. The LAN IP can change; run `ipconfig` on the host computer to confirm it. Allow Node.js through Windows Firewall on Private networks if prompted.
 
-## Prerequisites
+## Prepare Kobo forms
 
-1. **ODK/KoboToolbox Account**
-   - Create a free account at https://kc.kobotoolbox.org
-   - Create forms for data collection (BMU monitoring, inspections, cooperatives)
+Create and deploy a Kobo project for each record type you want to sync. Use these **question names** (not just display labels) so the app can map submissions:
 
-2. **MongoDB Installation**
-   - Local: Download from https://www.mongodb.com/try/download/community
-   - Cloud: MongoDB Atlas (https://www.mongodb.com/cloud/atlas) - Recommended for production
+| Form | Supported question names |
+| --- | --- |
+| BMU | `bmu_name` or `name`; `latitude` and `longitude` or `gps_location`; `total_members`; `women_members`; `youth_members`; `monthly_production`; `last_inspection_date`; `risk_assessment` |
+| Inspection | `site_name` or `site`; `inspection_date` or `date`; `inspector_name`; `inspection_status` or `status`; `findings` |
+| Cooperative | `cooperative_name` or `name`; `total_members`; `women_members`; `youth_members`; `monthly_production`; `status` |
 
-3. **Node.js** (v16+)
-   - Already installed if you've set up this project
+Deploy the form and submit at least one test record. Find each project's **asset UID** in its project URL after `/forms/`. It is not the form title.
 
-## Setup Steps
+## Configure the Kobo API connection
 
-### 1. Configure Environment Variables
+The connector uses KoboToolbox's API key in an `Authorization: Token ...` header. Do not send the key to enumerators or paste it into chat.
 
-Copy the example file and add your credentials:
+1. In KoboToolbox, open **Account Settings > Security** and copy the API key. Use a Kobo account that has access only to the project(s) needed for this integration.
+2. Select the API base URL for the account's server:
+   - Global: `https://kf.kobotoolbox.org/api/v2`
+   - EU: `https://eu.kobotoolbox.org/api/v2`
+   - Private server: use that server's `/api/v2` URL.
+3. Configure `KOBO_API_TOKEN`, `KOBO_BASE_URL`, and one or more asset UIDs:
+   - `KOBO_BMU_FORM_ID`
+   - `KOBO_INSPECTION_FORM_ID`
+   - `KOBO_COOPERATIVE_FORM_ID`
+4. Restart the backend. In **Digital Data Sync**, select **KoboToolbox**, click **Test Selected Platform**, then **Start Full Sync**. The connector retrieves paginated submissions for each configured form.
 
-```bash
-cp .env.example .env
-```
+Configuration can be placed in the project's ignored `.env` file. This workspace is inside a OneDrive folder, though: `.gitignore` prevents Git commits but does **not** prevent OneDrive from syncing `.env`. If that is a concern, set the token as a process-only environment variable in PowerShell before starting the app:
 
-Edit `.env` with your settings:
-
-```env
-# MongoDB Configuration
-MONGODB_URI=mongodb://localhost:27017/fisheries
-# For MongoDB Atlas:
-# MONGODB_URI=mongodb+srv://username:password@cluster.mongodb.net/fisheries
-
-# ODK/KoboToolbox Configuration
-ODK_BASE_URL=https://kc.kobotoolbox.org/api/v1
-ODK_USERNAME=your_username@email.com
-ODK_PASSWORD=your_password_here
-
-# Server Configuration
-PORT=5000
-NODE_ENV=development
+```powershell
+$secureToken = Read-Host "Kobo API token" -AsSecureString
+$tokenPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
+$env:KOBO_API_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenPointer)
+[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($tokenPointer)
+$env:KOBO_BASE_URL = "https://kf.kobotoolbox.org/api/v2"
+$env:KOBO_BMU_FORM_ID = "YOUR_BMU_ASSET_UID"
+$env:KOBO_INSPECTION_FORM_ID = "YOUR_INSPECTION_ASSET_UID"
+$env:KOBO_COOPERATIVE_FORM_ID = "YOUR_COOPERATIVE_ASSET_UID"
+npm run dev-full
 ```
 
-### 2. Start MongoDB (if using local installation)
+Remove any form-ID assignment for a form you are not syncing. These PowerShell variables apply only to that terminal session; keep it open while the app runs. Do not prefix the token with `VITE_`.
 
-**Windows:**
-```bash
-mongod
-```
+The previous single-form setting `KOBO_FORM_ID` is still accepted as a BMU form. An optional `KOBO_DATA_URL` can be used instead when no asset IDs are set; it must point to a data endpoint on the configured Kobo server.
 
-**macOS:**
-```bash
-brew services start mongodb-community
-```
+## Persistence
 
-**Linux:**
-```bash
-sudo systemctl start mongod
-```
+Kobo remains the source of field submissions. A sync imports records into the app's BMU, inspection, and cooperative views. For persistent imported records across server restarts, configure `MONGODB_URI`; without MongoDB, synced external records use the server's in-memory fallback and are lost when it restarts. The built-in team collection form separately saves to `data/collection-records.json`.
 
-### 3. Start the Backend Server
+## Demonstration for Siaya Fisheries
 
-In a new terminal:
+Use an approved demo Kobo project or clearly marked test submissions; do not present invented sample indicators as county results.
 
-```bash
-npm run server
-```
+1. Show an enumerator submitting a BMU or inspection record from KoboCollect/Enketo.
+2. Show the administrator testing and syncing Kobo from **Digital Data Sync**.
+3. Open the dashboard and explain BMUs reporting, participation, production, inspections needing attention, and risk indicators. These metrics reflect data actually submitted or synced; an empty dashboard means no records have been imported yet.
+4. Show the collector, executive, and administrator roles, then discuss the LAN sharing and the production security requirements.
 
-Expected output:
-```
-🎣 Fisheries Monitoring Backend Server
-📊 Running on http://localhost:5000
-
-API Endpoints:
-  GET  /api/health - Server health check
-  POST /api/sync - Sync data from ODK/KoboToolbox
-  GET  /api/bmus - Get all BMUs
-  GET  /api/inspections - Get all inspections
-  GET  /api/cooperatives - Get all cooperatives
-  GET  /api/sync-logs - Get sync logs
-  GET  /api/sync-status - Get latest sync status
-  POST /api/test-odk-connection - Test ODK connection
-```
-
-### 4. Start the Frontend (in another terminal)
-
-```bash
-npm run dev
-```
-
-The dashboard will be available at http://localhost:5173
-
-### 5. Test ODK Connection
-
-1. Navigate to the **Data Sync (ODK)** section in the dashboard
-2. Click **"Test ODK Connection"**
-3. If successful, you'll see: ✓ ODK Connection Successful!
-4. If failed, check your credentials in `.env`
-
-### 6. Sync Data
-
-1. Click **"Start Full Sync"**
-2. The system will:
-   - Connect to your ODK/KoboToolbox account
-   - Download all form submissions
-   - Parse and store in MongoDB
-   - Display results and sync logs
-
-## API Endpoints Reference
-
-### Health Check
-```bash
-curl http://localhost:5000/api/health
-```
-
-### Test ODK Connection
-```bash
-curl -X POST http://localhost:5000/api/test-odk-connection
-```
-
-### Start Sync
-```bash
-curl -X POST http://localhost:5000/api/sync
-```
-
-### Get All BMUs
-```bash
-curl http://localhost:5000/api/bmus
-```
-
-### Get All Inspections
-```bash
-curl http://localhost:5000/api/inspections
-```
-
-### Get Sync Logs
-```bash
-curl http://localhost:5000/api/sync-logs
-```
-
-### Get Latest Sync Status
-```bash
-curl http://localhost:5000/api/sync-status
-```
-
-## ODK Form Field Mappings
-
-The system expects these form fields in your ODK/KoboToolbox forms:
-
-### BMU Monitoring Form (form_id: `bmu_monitoring`)
-- `bmu_name` - BMU Name
-- `gps_location` - GPS coordinates (format: "lat lng")
-- `total_members` - Total members
-- `women_members` - Number of women members
-- `youth_members` - Number of youth members
-- `monthly_production` - Production in tons/month
-- `last_inspection_date` - Date of last inspection
-- `risk_assessment` - Risk rating (Low/Medium/High)
-
-### Inspection Form (form_id: `inspection_form`)
-- `site_name` - Site/BMU name
-- `inspection_date` - Date of inspection
-- `inspector_name` - Inspector name
-- `inspection_status` - Status (Passed/Failed/Pending)
-- `findings` - Inspection findings
-
-### Cooperative Form (form_id: `cooperative_form`)
-- `cooperative_name` - Cooperative name
-- `total_members` - Total members
-- `women_members` - Women members
-- `youth_members` - Youth members
-- `monthly_production` - Production metrics
-- `status` - Cooperative status
+For a pilot, agree on the source forms, data owner, access roles, connectivity and backup plan first. Measure form completeness, GPS coverage, time from submission to dashboard, inspection follow-up closure, and time to prepare a monthly report. These measures help the department evaluate whether the system improves its workflow; the app supports programming decisions but does not replace departmental review or approval.
 
 ## Troubleshooting
 
-### Connection Failed
-**Problem:** "Cannot reach backend server"
-- **Solution:** Ensure server is running with `npm run server`
-- Check if port 5000 is available
+- **Not configured:** confirm the server URL, API token, and at least one project asset UID are set in the environment used by the backend, then restart it.
+- **401 Unauthorized:** check that the token is current and the header/API key is valid.
+- **403 Forbidden:** the Kobo account owning the API key may not have permission to view project submissions.
+- **404 Not Found:** confirm the account's Global/EU/private server and the asset UID.
+- **Test succeeds but imports zero:** confirm the form is deployed, contains submissions, and uses the supported question names above.
+- **Synced rows disappear after restart:** configure MongoDB for persistent external sync data.
 
-### Authentication Failed
-**Problem:** "ODK connection failed" with 401/403 error
-- **Solution:** Verify ODK credentials in `.env`
-- Ensure your ODK account has API access enabled
+Official references:
 
-### No Data Synced
-**Problem:** "Records imported: 0"
-- **Solution:** 
-  - Verify form IDs match exactly (bmu_monitoring, inspection_form, etc.)
-  - Check that submissions exist in your ODK/KoboToolbox account
-  - Review sync logs for detailed error messages
-
-### MongoDB Connection Error
-**Problem:** "MongoDB connection failed"
-- **Solution:**
-  - Verify MongoDB is running
-  - Check connection string in `.env`
-  - For Atlas, ensure IP whitelist includes your computer
-
-## Production Deployment
-
-For production deployment:
-
-1. **Use MongoDB Atlas** instead of local MongoDB
-2. **Set NODE_ENV=production**
-3. **Use a process manager** like PM2:
-   ```bash
-   npm install -g pm2
-   pm2 start server.js --name "fisheries-server"
-   ```
-4. **Set up HTTPS** with a reverse proxy (Nginx/Apache)
-5. **Use environment-based configuration** for secrets
-
-## Data Retention & Backup
-
-- All synced data is stored in MongoDB
-- Implement regular backups (MongoDB has built-in backup tools)
-- Sync logs are kept for audit trail
-- Consider archiving old data for compliance
-
-## Support & Documentation
-
-- **ODK Documentation:** https://docs.getodk.org/
-- **KoboToolbox:** https://support.kobotoolbox.org/
-- **MongoDB Docs:** https://docs.mongodb.com/
-- **Express.js:** https://expressjs.com/
-
----
-
-**Last Updated:** 2026-08-13
-**Version:** 1.0
+- [KoboToolbox API setup](https://support.kobotoolbox.org/api.html)
+- [KoboToolbox data endpoint](https://support.kobotoolbox.org/data_endpoint.html)
+- [KoboToolbox synchronous exports](https://support.kobotoolbox.org/synchronous_exports.html)
