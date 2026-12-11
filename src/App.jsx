@@ -80,6 +80,7 @@ export default function App() {
   const [bmuData, setBmuData] = useState([]);
   const [cooperativeData, setCooperativeData] = useState([]);
   const [inspectionData, setInspectionData] = useState([]);
+  const [reportDate, setReportDate] = useState(() => new Date());
 
   const menuItems = [
     { id: 'collect', label: '📝 Field Data Collection', icon: '📝' },
@@ -99,6 +100,19 @@ export default function App() {
 
   const [sortColumn, setSortColumn] = useState('name');
   const [sortDirection, setSortDirection] = useState('asc');
+
+  useEffect(() => {
+    let currentMonth = new Date().getMonth();
+    let currentYear = new Date().getFullYear();
+    const intervalId = window.setInterval(() => {
+      const now = new Date();
+      if (now.getMonth() === currentMonth && now.getFullYear() === currentYear) return;
+      currentMonth = now.getMonth();
+      currentYear = now.getFullYear();
+      setReportDate(now);
+    }, 60_000);
+    return () => window.clearInterval(intervalId);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -358,7 +372,9 @@ export default function App() {
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${report.title.toLowerCase().replaceAll(' ', '-')}.csv`;
+    const reportSlug = report.title.toLowerCase().replaceAll(' ', '-');
+    const periodSlug = report.date.toLowerCase().replaceAll(' ', '-');
+    link.download = `${reportSlug}-${periodSlug}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -421,6 +437,8 @@ export default function App() {
   const sortedProduction = [...dashboardBmus].sort((a, b) => b.production - a.production);
   const maxProduction = Math.max(...sortedProduction.map((bmu) => bmu.production), 1);
   const latestSubmission = collectionRecords[0]?.submittedAt;
+  const reportMonth = reportDate.toLocaleDateString('en-KE', { month: 'long', year: 'numeric' });
+  const reportYear = String(reportDate.getFullYear());
 
   if (!authChecked) {
     return <main className="auth-loading">Checking your sign-in…</main>;
@@ -967,14 +985,15 @@ export default function App() {
         {activePage === 'reports' && (
           <div style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
             <h2>📄 Reports & Documents</h2>
+            <p style={{ color: '#64748b', margin: '8px 0 15px' }}>Report periods advance automatically. CSV downloads use the latest BMU data currently available.</p>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(280px,1fr))', gap: '20px', marginTop: '15px' }}>
               {[
-                { title: 'Monthly Report', date: 'August 2026', icon: '📋' },
-                { title: 'Production Analysis', date: 'August 2026', icon: '📊' },
-                { title: 'Financial Summary', date: 'August 2026', icon: '💼' },
-                { title: 'Quality Assessment', date: 'August 2026', icon: '✓' },
-                { title: 'Compliance Status', date: 'August 2026', icon: '📋' },
-                { title: 'Annual Report', date: 'July 2026', icon: '📈' },
+                { title: 'Monthly Report', date: reportMonth, icon: '📋' },
+                { title: 'Production Analysis', date: reportMonth, icon: '📊' },
+                { title: 'Financial Summary', date: reportMonth, icon: '💼' },
+                { title: 'Quality Assessment', date: reportMonth, icon: '✓' },
+                { title: 'Compliance Status', date: reportMonth, icon: '📋' },
+                { title: 'Annual Report', date: reportYear, icon: '📈' },
               ].map((report, idx) => (
                 <div key={idx} style={{ background: '#f8f9fa', padding: '20px', borderRadius: '8px', cursor: 'pointer', transition: 'all 0.3s', border: '1px solid #e0e0e0' }}>
                   <p style={{ fontSize: '2em', margin: '0 0 10px 0' }}>{report.icon}</p>
