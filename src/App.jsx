@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import 'leaflet/dist/leaflet.css';
 import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import L from 'leaflet';
+import Papa from 'papaparse';
 import { AccountManagement, ChangePasswordForm, LoginPage } from './Auth.jsx';
 
 // Custom marker icons
@@ -61,6 +62,46 @@ const collectionFormFields = {
   ],
 };
 
+const csvMetadataAliases = {
+  externalId: ['id', 'record_id', 'submission_id', 'instance_id', 'uuid', '_id', '_uuid'],
+  submittedAt: ['submitted_at', 'submission_time', '_submission_time', 'created_at', 'timestamp', 'datetime', 'date', 'start'],
+  enumerator: ['enumerator', 'collector', 'submitted_by', 'username', 'user', 'interviewer', 'operator'],
+};
+
+const csvFieldAliases = {
+  siteName: ['site_name', 'bmu_name', 'landing_site', 'landing_site_name', 'site', 'bmu', 'name'],
+  name: ['cooperative_name', 'cooperative', 'group_name', 'name'],
+  location: ['location', 'village', 'community'],
+  latitude: ['latitude', 'lat', 'gps_latitude'],
+  longitude: ['longitude', 'long', 'lng', 'lon', 'gps_longitude'],
+  members: ['members', 'total_members', 'member_count', 'number_of_members'],
+  women: ['women', 'women_members', 'female_members'],
+  youth: ['youth', 'youth_members'],
+  production: ['production', 'monthly_production', 'production_tons', 'production_tonnes', 'tons'],
+  riskRating: ['risk_rating', 'risk', 'risk_level'],
+  notes: ['notes', 'comments', 'remarks'],
+  date: ['inspection_date', 'date'],
+  status: ['status', 'inspection_status', 'result', 'compliance_status'],
+  findings: ['findings', 'observations', 'action_required', 'required_actions'],
+};
+
+const normalizeCsvHeader = (header) => String(header).replace(/^\uFEFF/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const findCsvHeader = (headers, aliases) => {
+  const normalizedAliases = new Set(aliases.map(normalizeCsvHeader));
+  return headers.find((header) => normalizedAliases.has(normalizeCsvHeader(header))) || '';
+};
+
+const createCsvColumnMapping = (headers, type) => ({
+  externalId: findCsvHeader(headers, csvMetadataAliases.externalId),
+  submittedAt: findCsvHeader(headers, csvMetadataAliases.submittedAt),
+  enumerator: findCsvHeader(headers, csvMetadataAliases.enumerator),
+  fields: Object.fromEntries(collectionFormFields[type].map(({ key }) => [
+    key,
+    findCsvHeader(headers, csvFieldAliases[key] || [key]),
+  ])),
+});
+
 export default function App() {
   const [activePage, setActivePage] = useState('collect');
   const [authUser, setAuthUser] = useState(null);
@@ -85,6 +126,13 @@ export default function App() {
   const [inspectionData, setInspectionData] = useState([]);
   const [reportDate, setReportDate] = useState(() => new Date());
   const [selectedReportMonth, setSelectedReportMonth] = useState(() => getMonthKey(new Date()));
+  const [csvImportType, setCsvImportType] = useState('bmu');
+  const [csvImportFile, setCsvImportFile] = useState(null);
+  const [csvImportHeaders, setCsvImportHeaders] = useState([]);
+  const [csvImportPreviewRows, setCsvImportPreviewRows] = useState([]);
+  const [csvImportMapping, setCsvImportMapping] = useState(() => createCsvColumnMapping([], 'bmu'));
+  const [csvImportMessage, setCsvImportMessage] = useState(null);
+  const [isImportingCsv, setIsImportingCsv] = useState(false);
 
   const menuItems = [
     { id: 'collect', label: '📝 Field Data Collection', icon: '📝' },
@@ -328,6 +376,94 @@ export default function App() {
     }
   };
 
+  const handleCsvFileChange = (event) => {
+    const file = event.target.files?.[0];
+    setCsvImportMessage(null);
+    setCsvImportFile(null);
+    setCsvImportHeaders([]);
+    setCsvImportPreviewRows([]);
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.csv')) {
+      setCsvImportMessage({ success: false, text: 'Choose a CSV file.' });
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setCsvImportMessage({ success: false, text: 'CSV files must be 8 MB or smaller.' });
+      return;
+    }
+
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: 'greedy',
+      delimiter: '',
+      preview: 5,
+      complete: (result) => {
+        if (result.errors.length) {
+          setCsvImportMessage({ success: false, text: `Could not read the CSV: ${result.errors[0].message}` });
+          return;
+        }
+        const headers = result.meta.fields || [];
+        if (!headers.length) {
+          setCsvImportMessage({ success: false, text: 'The CSV must include a header row.' });
+          return;
+        }
+        setCsvImportFile(file);
+        setCsvImportHeaders(headers);
+        setCsvImportPreviewRows(result.data);
+        setCsvImportMapping(createCsvColumnMapping(headers, csvImportType));
+      },
+      error: (error) => setCsvImportMessage({ success: false, text: `Could not read the CSV: ${error.message}` }),
+    });
+  };
+
+  const handleCsvImportTypeChange = (event) => {
+    const type = event.target.value;
+    setCsvImportType(type);
+    setCsvImportMapping(createCsvColumnMapping(csvImportHeaders, type));
+  };
+
+  const importCsvRecords = async () => {
+    if (!csvImportFile) {
+      setCsvImportMessage({ success: false, text: 'Choose a CSV file first.' });
+      return;
+    }
+    if (!csvImportMapping.submittedAt) {
+      setCsvImportMessage({ success: false, text: 'Map a submission date/time column before importing.' });
+      return;
+    }
+    setIsImportingCsv(true);
+    setCsvImportMessage(null);
+    try {
+      const response = await fetch('/api/collection-records/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          csv: await csvImportFile.text(),
+          type: csvImportType,
+          mapping: csvImportMapping,
+        }),
+      });
+      const result = await readApiResponse(response);
+      if (!response.ok) throw new Error(result.error || 'Could not import this CSV');
+      setCsvImportMessage({
+        success: true,
+        text: `Import complete: ${result.inserted} added, ${result.updated} updated.`,
+      });
+      try {
+        await refreshCollectionRecords();
+      } catch (error) {
+        setCsvImportMessage({
+          success: true,
+          text: `Import completed, but the records list could not refresh: ${error.message}`,
+        });
+      }
+    } catch (error) {
+      setCsvImportMessage({ success: false, text: error.message });
+    } finally {
+      setIsImportingCsv(false);
+    }
+  };
+
   const downloadCollectionRecords = () => {
     if (!collectionRecords.length) return;
     const fieldKeys = [...new Set(collectionRecords.flatMap((record) => Object.keys(record.fields || {})))];
@@ -445,25 +581,14 @@ export default function App() {
   const sortedProduction = [...dashboardBmus].sort((a, b) => b.production - a.production);
   const maxProduction = Math.max(...sortedProduction.map((bmu) => bmu.production), 1);
   const latestSubmission = collectionRecords[0]?.submittedAt;
-  const reportMonthDate = (() => {
-    const [year, month] = selectedReportMonth.split('-').map(Number);
-    return new Date(year, month - 1, 1);
-  })();
+  const [selectedYear, selectedMonth] = selectedReportMonth.split('-').map(Number);
+  const reportMonthDate = new Date(selectedYear, selectedMonth - 1, 1);
   const reportMonth = getMonthLabel(reportMonthDate);
-  const reportYear = String(reportDate.getFullYear());
-  const reportMonthOptionsByKey = new Map();
-  for (let offset = 0; offset < 12; offset += 1) {
-    const monthDate = new Date(reportDate.getFullYear(), reportDate.getMonth() - offset, 1);
-    reportMonthOptionsByKey.set(getMonthKey(monthDate), getMonthLabel(monthDate));
-  }
-  collectionRecords.forEach((record) => {
-    const submittedAt = new Date(record.submittedAt);
-    if (Number.isNaN(submittedAt.getTime())) return;
-    const monthDate = new Date(submittedAt.getFullYear(), submittedAt.getMonth(), 1);
-    reportMonthOptionsByKey.set(getMonthKey(monthDate), getMonthLabel(monthDate));
-  });
-  const reportMonthOptions = [...reportMonthOptionsByKey.entries()]
-    .sort(([firstMonth], [secondMonth]) => secondMonth.localeCompare(firstMonth));
+  const reportYear = String(selectedYear);
+  const reportYears = Array.from(
+    { length: reportDate.getFullYear() - 2010 + 1 },
+    (_, index) => reportDate.getFullYear() - index
+  );
 
   if (!authChecked) {
     return <main className="auth-loading">Checking your sign-in…</main>;
@@ -1011,17 +1136,48 @@ export default function App() {
           <div style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
             <h2>📄 Reports & Documents</h2>
             <p style={{ color: '#64748b', margin: '8px 0 15px' }}>Choose a month for the report period. CSV downloads use the latest BMU data currently available.</p>
-            <label htmlFor="report-month" style={{ display: 'block', marginBottom: '6px', fontWeight: '600' }}>Monthly report period</label>
-            <select
-              id="report-month"
-              value={selectedReportMonth}
-              onChange={(event) => setSelectedReportMonth(event.target.value)}
-              style={{ padding: '10px 12px', marginBottom: '15px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white' }}
-            >
-              {reportMonthOptions.map(([monthKey, monthLabel]) => (
-                <option key={monthKey} value={monthKey}>{monthLabel}</option>
-              ))}
-            </select>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', marginBottom: '15px' }}>
+              <div>
+                <label htmlFor="report-month" style={{ display: 'block', marginBottom: '6px', fontWeight: '600' }}>Month</label>
+                <select
+                  id="report-month"
+                  value={String(selectedMonth).padStart(2, '0')}
+                  onChange={(event) => setSelectedReportMonth(getMonthKey(new Date(selectedYear, Number(event.target.value) - 1, 1)))}
+                  style={{ padding: '10px 12px', minWidth: '150px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white' }}
+                >
+                  {Array.from({ length: 12 }, (_, index) => {
+                    const monthNumber = index + 1;
+                    const label = new Date(2020, index, 1).toLocaleDateString('en-KE', { month: 'long' });
+                    return (
+                      <option
+                        key={monthNumber}
+                        value={String(monthNumber).padStart(2, '0')}
+                        disabled={selectedYear === reportDate.getFullYear() && monthNumber > reportDate.getMonth() + 1}
+                      >
+                        {label}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="report-year" style={{ display: 'block', marginBottom: '6px', fontWeight: '600' }}>Year</label>
+                <select
+                  id="report-year"
+                  value={selectedYear}
+                  onChange={(event) => {
+                    const year = Number(event.target.value);
+                    const month = year === reportDate.getFullYear()
+                      ? Math.min(selectedMonth, reportDate.getMonth() + 1)
+                      : selectedMonth;
+                    setSelectedReportMonth(getMonthKey(new Date(year, month - 1, 1)));
+                  }}
+                  style={{ padding: '10px 12px', minWidth: '120px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white' }}
+                >
+                  {reportYears.map((year) => <option key={year} value={year}>{year}</option>)}
+                </select>
+              </div>
+            </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(280px,1fr))', gap: '20px', marginTop: '15px' }}>
               {[
                 { title: 'Monthly Report', date: reportMonth, icon: '📋' },
@@ -1062,6 +1218,119 @@ export default function App() {
                 ))}
               </select>
             </div>
+
+            {authUser.role === 'admin' && (
+              <section style={{ marginBottom: '22px', padding: '18px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '9px' }}>
+                <h3 style={{ marginTop: 0 }}>Import CSV field records</h3>
+                <p style={{ color: '#475569', marginTop: 0 }}>
+                  Import one record type per file. Match existing records by source ID; unmatched rows are added and need the record name. Files may contain up to 5,000 rows and 8 MB.
+                </p>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: '12px', marginBottom: '14px' }}>
+                  <label style={{ fontWeight: '600' }}>
+                    Record type
+                    <select
+                      value={csvImportType}
+                      onChange={handleCsvImportTypeChange}
+                      style={{ display: 'block', width: '100%', marginTop: '6px', padding: '10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white' }}
+                    >
+                      <option value="bmu">BMU / landing site</option>
+                      <option value="inspection">Inspection</option>
+                      <option value="cooperative">Cooperative</option>
+                    </select>
+                  </label>
+                  <label style={{ fontWeight: '600' }}>
+                    CSV file
+                    <input
+                      type="file"
+                      accept=".csv,text/csv"
+                      onChange={handleCsvFileChange}
+                      style={{ display: 'block', width: '100%', marginTop: '6px' }}
+                    />
+                  </label>
+                </div>
+
+                {csvImportFile && (
+                  <>
+                    <p style={{ margin: '0 0 12px', color: '#334155' }}>
+                      <strong>{csvImportFile.name}</strong> — {csvImportHeaders.length} columns detected.
+                      {csvImportMapping.externalId
+                        ? ' Rows with matching IDs will update existing records.'
+                        : ' No ID column is mapped; imported rows will be appended.'}
+                    </p>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: '10px', marginBottom: '14px' }}>
+                      {[
+                        { key: 'externalId', label: 'Source / record ID', optionalLabel: 'Append all rows' },
+                        { key: 'submittedAt', label: 'Submission date/time', optionalLabel: 'Choose a date column' },
+                        { key: 'enumerator', label: 'Enumerator / collector', optionalLabel: 'Use admin account' },
+                      ].map((item) => (
+                        <label key={item.key} style={{ fontWeight: '600' }}>
+                          {item.label}{item.key === 'submittedAt' ? ' *' : ''}
+                          <select
+                            value={csvImportMapping[item.key] || ''}
+                            onChange={(event) => setCsvImportMapping((current) => ({ ...current, [item.key]: event.target.value }))}
+                            style={{ display: 'block', width: '100%', marginTop: '6px', padding: '9px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white' }}
+                          >
+                            <option value="">{item.optionalLabel}</option>
+                            {csvImportHeaders.map((header) => <option key={header} value={header}>{header}</option>)}
+                          </select>
+                        </label>
+                      ))}
+                      {collectionFormFields[csvImportType].map((field) => (
+                        <label key={field.key} style={{ fontWeight: '600' }}>
+                          {field.label}{field.required ? ' (required for new records)' : ''}
+                          <select
+                            value={csvImportMapping.fields[field.key] || ''}
+                            onChange={(event) => setCsvImportMapping((current) => ({
+                              ...current,
+                              fields: { ...current.fields, [field.key]: event.target.value },
+                            }))}
+                            style={{ display: 'block', width: '100%', marginTop: '6px', padding: '9px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white' }}
+                          >
+                            <option value="">Do not import</option>
+                            {csvImportHeaders.map((header) => <option key={header} value={header}>{header}</option>)}
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                    <p style={{ margin: '0 0 10px', fontWeight: '600' }}>Preview (first 5 rows)</p>
+                    <div style={{ overflowX: 'auto', marginBottom: '14px' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9em' }}>
+                        <thead>
+                          <tr>
+                            {csvImportHeaders.slice(0, 6).map((header) => (
+                              <th key={header} style={{ padding: '8px', textAlign: 'left', background: '#e2e8f0', borderBottom: '1px solid #cbd5e1' }}>{header}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {csvImportPreviewRows.map((row, rowIndex) => (
+                            <tr key={rowIndex}>
+                              {csvImportHeaders.slice(0, 6).map((header) => (
+                                <td key={header} style={{ padding: '8px', borderBottom: '1px solid #e2e8f0' }}>{row[header]}</td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      {csvImportHeaders.length > 6 && <p style={{ color: '#64748b', marginBottom: 0 }}>Showing the first 6 of {csvImportHeaders.length} columns.</p>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={importCsvRecords}
+                      disabled={isImportingCsv}
+                      style={{ padding: '10px 16px', border: 0, borderRadius: '6px', background: isImportingCsv ? '#94a3b8' : '#2563eb', color: 'white', fontWeight: '600', cursor: isImportingCsv ? 'wait' : 'pointer' }}
+                    >
+                      {isImportingCsv ? 'Importing...' : 'Import CSV'}
+                    </button>
+                  </>
+                )}
+                {csvImportMessage && (
+                  <p role="status" style={{ margin: '12px 0 0', color: csvImportMessage.success ? '#166534' : '#b91c1c', fontWeight: '600' }}>
+                    {csvImportMessage.text}
+                  </p>
+                )}
+              </section>
+            )}
             
             <div style={{ marginTop: '20px', padding: '20px', background: '#f0f9ff', borderRadius: '8px', borderLeft: '4px solid #2563eb', marginBottom: '20px' }}>
               <h3 style={{ marginTop: '0' }}>Data Pipeline</h3>

@@ -24,7 +24,11 @@ const scrypt = promisify(callbackScrypt);
 
 // Middleware
 app.use(cors({ origin: false }));
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({
+  limit: '1mb',
+  type: (req) => req.path !== '/api/collection-records/import',
+}));
+app.use('/api/collection-records/import', express.json({ limit: '18mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // MongoDB Connection
@@ -544,6 +548,198 @@ app.get('/api/collection-records', async (req, res) => {
   } catch (error) {
     console.error('Could not load collection records:', error.message);
     res.status(500).json({ success: false, error: 'Could not load saved collection records' });
+  }
+});
+
+app.post('/api/collection-records/import', requireRoles('admin'), async (req, res) => {
+  const { type, csv, mapping } = req.body || {};
+  const validTypes = ['bmu', 'inspection', 'cooperative'];
+  const supportedFields = {
+    bmu: ['siteName', 'location', 'latitude', 'longitude', 'members', 'women', 'youth', 'production', 'riskRating', 'notes'],
+    inspection: ['siteName', 'location', 'date', 'status', 'findings'],
+    cooperative: ['name', 'location', 'members', 'women', 'youth', 'production', 'status', 'notes'],
+  };
+  const numericFields = new Set(['latitude', 'longitude', 'members', 'women', 'youth', 'production']);
+
+  if (!validTypes.includes(type)) {
+    return res.status(400).json({ success: false, error: 'Choose a valid record type' });
+  }
+  if (typeof csv !== 'string' || Buffer.byteLength(csv, 'utf8') > 8 * 1024 * 1024) {
+    return res.status(400).json({ success: false, error: 'CSV content is required and must be 8 MB or smaller' });
+  }
+
+  const parsed = Papa.parse(csv, { header: true, skipEmptyLines: 'greedy' });
+  if (parsed.errors.length) {
+    return res.status(400).json({ success: false, error: `Could not parse CSV: ${parsed.errors[0].message}` });
+  }
+  const headers = parsed.meta.fields || [];
+  if (!headers.length) {
+    return res.status(400).json({ success: false, error: 'The CSV must include a header row' });
+  }
+  if (!parsed.data.length) {
+    return res.status(400).json({ success: false, error: 'The CSV does not contain any data rows' });
+  }
+  if (parsed.data.length > 5000) {
+    return res.status(400).json({ success: false, error: 'A single import is limited to 5,000 rows' });
+  }
+  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping) || !mapping.fields || typeof mapping.fields !== 'object' || Array.isArray(mapping.fields)) {
+    return res.status(400).json({ success: false, error: 'Choose CSV column mappings before importing' });
+  }
+
+  const headerSet = new Set(headers);
+  const submittedAtColumn = mapping.submittedAt;
+  const externalIdColumn = mapping.externalId || '';
+  const enumeratorColumn = mapping.enumerator || '';
+  const requiredField = type === 'cooperative' ? 'name' : 'siteName';
+  if (typeof submittedAtColumn !== 'string' || !headerSet.has(submittedAtColumn)) {
+    return res.status(400).json({ success: false, error: 'Map a valid submission date/time column' });
+  }
+  if ((externalIdColumn && (typeof externalIdColumn !== 'string' || !headerSet.has(externalIdColumn)))
+    || (enumeratorColumn && (typeof enumeratorColumn !== 'string' || !headerSet.has(enumeratorColumn)))) {
+    return res.status(400).json({ success: false, error: 'A mapped ID or enumerator column is not in the CSV' });
+  }
+
+  const fieldsMapping = mapping.fields;
+  const allowedFields = supportedFields[type];
+  for (const [fieldKey, column] of Object.entries(fieldsMapping)) {
+    if (!allowedFields.includes(fieldKey)) {
+      return res.status(400).json({ success: false, error: `Unsupported ${type} field: ${fieldKey}` });
+    }
+    if (column && (typeof column !== 'string' || !headerSet.has(column))) {
+      return res.status(400).json({ success: false, error: `Mapped CSV column for ${fieldKey} was not found` });
+    }
+  }
+
+  const stagedRecords = [];
+  const errors = [];
+  const idsInFile = new Set();
+  for (const [index, row] of parsed.data.entries()) {
+    const rowNumber = index + 2;
+    const externalId = externalIdColumn ? String(row[externalIdColumn] || '').trim() : '';
+    if (externalId && idsInFile.has(externalId)) {
+      errors.push(`Row ${rowNumber}: duplicate ID "${externalId}" in this file`);
+      continue;
+    }
+    if (externalId) idsInFile.add(externalId);
+
+    const submittedAtValue = String(row[submittedAtColumn] || '').trim();
+    const submittedAtDate = new Date(submittedAtValue);
+    if (!submittedAtValue || Number.isNaN(submittedAtDate.getTime())) {
+      errors.push(`Row ${rowNumber}: submission date/time is missing or invalid`);
+      continue;
+    }
+
+    const fields = {};
+    let rowHasInvalidField = false;
+    for (const fieldKey of allowedFields) {
+      const column = fieldsMapping[fieldKey];
+      if (!column) continue;
+      const value = String(row[column] ?? '').trim();
+      if (!value) continue;
+      if (value.length > 4000) {
+        errors.push(`Row ${rowNumber}: ${fieldKey} exceeds 4,000 characters`);
+        rowHasInvalidField = true;
+        break;
+      }
+      if (numericFields.has(fieldKey)) {
+        const numericValue = Number(value);
+        if (!Number.isFinite(numericValue)) {
+          errors.push(`Row ${rowNumber}: ${fieldKey} must be a valid number`);
+          rowHasInvalidField = true;
+          break;
+        }
+        fields[fieldKey] = numericValue;
+      } else {
+        fields[fieldKey] = value;
+      }
+    }
+    if (rowHasInvalidField) continue;
+    if ((!externalId || !externalIdColumn) && (typeof fields[requiredField] !== 'string' || !fields[requiredField].trim())) {
+      errors.push(`Row ${rowNumber}: ${requiredField} is required`);
+      continue;
+    }
+
+    const enumerator = enumeratorColumn ? String(row[enumeratorColumn] || '').trim() : '';
+    stagedRecords.push({
+      externalId,
+      submittedAt: submittedAtDate.toISOString(),
+      enumerator: enumerator.slice(0, 80),
+      rowNumber,
+      fields,
+    });
+  }
+  if (errors.length) {
+    return res.status(400).json({
+      success: false,
+      error: `Import was not applied. ${errors.slice(0, 10).join('; ')}${errors.length > 10 ? `; and ${errors.length - 10} more error(s)` : ''}`,
+      errors: errors.slice(0, 10),
+    });
+  }
+
+  try {
+    await loadCollectionRecords();
+    const previousRecords = collectionRecords;
+    const nextRecords = collectionRecords.slice();
+    const recordIndexes = new Map();
+    nextRecords.forEach((record, index) => {
+      if (record.type === type) {
+        recordIndexes.set(`${type}:${record.sourceId || record.id}`, index);
+      }
+    });
+    const missingNamesForNewRecords = stagedRecords.filter((staged) => (
+      (typeof staged.fields[requiredField] !== 'string' || !staged.fields[requiredField].trim())
+      && (!staged.externalId || !recordIndexes.has(`${type}:${staged.externalId}`))
+    ));
+    if (missingNamesForNewRecords.length) {
+      const missingNameErrors = missingNamesForNewRecords.map((record) => `Row ${record.rowNumber}: ${requiredField} is required for a new record`);
+      return res.status(400).json({
+        success: false,
+        error: `Import was not applied. ${missingNameErrors.slice(0, 10).join('; ')}${missingNameErrors.length > 10 ? `; and ${missingNameErrors.length - 10} more error(s)` : ''}`,
+        errors: missingNameErrors.slice(0, 10),
+      });
+    }
+
+    let inserted = 0;
+    let updated = 0;
+    for (const staged of stagedRecords) {
+      const matchKey = staged.externalId ? `${type}:${staged.externalId}` : '';
+      const existingIndex = matchKey ? recordIndexes.get(matchKey) : undefined;
+      if (existingIndex !== undefined) {
+        const existing = nextRecords[existingIndex];
+        nextRecords[existingIndex] = {
+          ...existing,
+          sourceId: staged.externalId,
+          submittedAt: staged.submittedAt,
+          enumerator: staged.enumerator || existing.enumerator || req.authUser.username,
+          fields: { ...existing.fields, ...staged.fields },
+        };
+        updated += 1;
+      } else {
+        const record = {
+          id: randomUUID(),
+          ...(staged.externalId ? { sourceId: staged.externalId } : {}),
+          type,
+          enumerator: staged.enumerator || req.authUser.username,
+          submittedAt: staged.submittedAt,
+          fields: staged.fields,
+        };
+        nextRecords.push(record);
+        if (matchKey) recordIndexes.set(matchKey, nextRecords.length - 1);
+        inserted += 1;
+      }
+    }
+
+    collectionRecords = nextRecords;
+    try {
+      await saveCollectionRecords();
+    } catch (error) {
+      collectionRecords = previousRecords;
+      throw error;
+    }
+    res.json({ success: true, inserted, updated, processed: stagedRecords.length });
+  } catch (error) {
+    console.error('Could not import collection records:', error.message);
+    res.status(500).json({ success: false, error: 'Could not save imported records. Check that the server can write to its data folder.' });
   }
 });
 
@@ -1214,6 +1410,9 @@ app.use((req, res) => {
 
 app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);
+  if (error.type === 'entity.too.large') {
+    return res.status(413).json({ success: false, error: 'Request body exceeds the allowed size' });
+  }
   if (error.status === 400) {
     return res.status(400).json({ success: false, error: 'Request body must contain valid JSON' });
   }
