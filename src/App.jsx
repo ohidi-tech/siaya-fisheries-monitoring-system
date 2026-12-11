@@ -26,6 +26,9 @@ const readApiResponse = async (response) => {
   return response.json();
 };
 
+const getMonthKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+const getMonthLabel = (date) => date.toLocaleDateString('en-KE', { month: 'long', year: 'numeric' });
+
 const collectionFormFields = {
   bmu: [
     { key: 'siteName', label: 'BMU / landing-site name', required: true },
@@ -81,6 +84,7 @@ export default function App() {
   const [cooperativeData, setCooperativeData] = useState([]);
   const [inspectionData, setInspectionData] = useState([]);
   const [reportDate, setReportDate] = useState(() => new Date());
+  const [selectedReportMonth, setSelectedReportMonth] = useState(() => getMonthKey(new Date()));
 
   const menuItems = [
     { id: 'collect', label: '📝 Field Data Collection', icon: '📝' },
@@ -113,6 +117,10 @@ export default function App() {
     }, 60_000);
     return () => window.clearInterval(intervalId);
   }, []);
+
+  useEffect(() => {
+    setSelectedReportMonth(getMonthKey(reportDate));
+  }, [reportDate]);
 
   useEffect(() => {
     let active = true;
@@ -437,8 +445,25 @@ export default function App() {
   const sortedProduction = [...dashboardBmus].sort((a, b) => b.production - a.production);
   const maxProduction = Math.max(...sortedProduction.map((bmu) => bmu.production), 1);
   const latestSubmission = collectionRecords[0]?.submittedAt;
-  const reportMonth = reportDate.toLocaleDateString('en-KE', { month: 'long', year: 'numeric' });
+  const reportMonthDate = (() => {
+    const [year, month] = selectedReportMonth.split('-').map(Number);
+    return new Date(year, month - 1, 1);
+  })();
+  const reportMonth = getMonthLabel(reportMonthDate);
   const reportYear = String(reportDate.getFullYear());
+  const reportMonthOptionsByKey = new Map();
+  for (let offset = 0; offset < 12; offset += 1) {
+    const monthDate = new Date(reportDate.getFullYear(), reportDate.getMonth() - offset, 1);
+    reportMonthOptionsByKey.set(getMonthKey(monthDate), getMonthLabel(monthDate));
+  }
+  collectionRecords.forEach((record) => {
+    const submittedAt = new Date(record.submittedAt);
+    if (Number.isNaN(submittedAt.getTime())) return;
+    const monthDate = new Date(submittedAt.getFullYear(), submittedAt.getMonth(), 1);
+    reportMonthOptionsByKey.set(getMonthKey(monthDate), getMonthLabel(monthDate));
+  });
+  const reportMonthOptions = [...reportMonthOptionsByKey.entries()]
+    .sort(([firstMonth], [secondMonth]) => secondMonth.localeCompare(firstMonth));
 
   if (!authChecked) {
     return <main className="auth-loading">Checking your sign-in…</main>;
@@ -985,7 +1010,18 @@ export default function App() {
         {activePage === 'reports' && (
           <div style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
             <h2>📄 Reports & Documents</h2>
-            <p style={{ color: '#64748b', margin: '8px 0 15px' }}>Report periods advance automatically. CSV downloads use the latest BMU data currently available.</p>
+            <p style={{ color: '#64748b', margin: '8px 0 15px' }}>Choose a month for the report period. CSV downloads use the latest BMU data currently available.</p>
+            <label htmlFor="report-month" style={{ display: 'block', marginBottom: '6px', fontWeight: '600' }}>Monthly report period</label>
+            <select
+              id="report-month"
+              value={selectedReportMonth}
+              onChange={(event) => setSelectedReportMonth(event.target.value)}
+              style={{ padding: '10px 12px', marginBottom: '15px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white' }}
+            >
+              {reportMonthOptions.map(([monthKey, monthLabel]) => (
+                <option key={monthKey} value={monthKey}>{monthLabel}</option>
+              ))}
+            </select>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(280px,1fr))', gap: '20px', marginTop: '15px' }}>
               {[
                 { title: 'Monthly Report', date: reportMonth, icon: '📋' },
