@@ -186,7 +186,7 @@ const loadUsers = () => {
       const adminPassword = process.env.ADMIN_PASSWORD;
       if (adminUsername || adminPassword) {
         if (!validUsername(adminUsername) || !validPassword(adminPassword)) {
-          throw new Error('Set a valid ADMIN_USERNAME and an ADMIN_PASSWORD of at least 12 characters in .env');
+          throw new Error('ADMIN_USERNAME must be 3-40 letters, numbers, dots, underscores or hyphens; ADMIN_PASSWORD must be 12-256 characters.');
         }
         if (!users.some((user) => user.username.toLowerCase() === adminUsername.toLowerCase())) {
           users.push({

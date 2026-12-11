@@ -74,9 +74,12 @@ export function LoginPage({ setupRequired, setupError, onLogin }) {
           <div role="status" style={{ padding: '14px', borderRadius: '8px', background: '#fff7ed', color: '#9a3412', lineHeight: 1.5 }}>
             <strong>Administrator setup required</strong>
             <p style={{ margin: '8px 0 0' }}>
-              Set <code>ADMIN_USERNAME</code> and a unique <code>ADMIN_PASSWORD</code> (at least 12 characters) in the server environment, then restart or redeploy. On Render, use the service&apos;s Environment settings. Keep that password private.
+              {setupError || (
+                <>
+                  Set <code>ADMIN_USERNAME</code> and a unique <code>ADMIN_PASSWORD</code> (at least 12 characters) in the server environment, then restart or redeploy. On Render, use the service&apos;s Environment settings. Keep that password private.
+                </>
+              )}
             </p>
-            {setupError && <p style={{ margin: '8px 0 0' }}>{setupError}</p>}
           </div>
         ) : (
           <>
