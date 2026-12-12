@@ -19,6 +19,7 @@ const dataDirectory = process.env.DATA_DIRECTORY
   ? path.resolve(process.env.DATA_DIRECTORY)
   : path.join(projectDirectory, 'data');
 const collectionDataPath = path.join(dataDirectory, 'collection-records.json');
+const collectionSitesDataPath = path.join(dataDirectory, 'collection-sites.json');
 const usersDataPath = path.join(dataDirectory, 'users.json');
 const scrypt = promisify(callbackScrypt);
 
@@ -110,6 +111,9 @@ const memoryStore = {
 let collectionRecords = [];
 let collectionRecordsLoaded;
 let collectionWriteQueue = Promise.resolve();
+let collectionSites = [];
+let collectionSitesLoaded;
+let collectionSitesWriteQueue = Promise.resolve();
 let users = [];
 let usersLoaded;
 let usersWriteQueue = Promise.resolve();
@@ -138,6 +142,30 @@ const saveCollectionRecords = () => {
     await writeFile(collectionDataPath, JSON.stringify(collectionRecords, null, 2), 'utf8');
   });
   return collectionWriteQueue;
+};
+
+const loadCollectionSites = () => {
+  if (!collectionSitesLoaded) {
+    collectionSitesLoaded = readFile(collectionSitesDataPath, 'utf8')
+      .then((contents) => {
+        const parsed = JSON.parse(contents);
+        if (!Array.isArray(parsed)) throw new Error('Collection sites file must contain a JSON array');
+        collectionSites = parsed;
+      })
+      .catch((error) => {
+        if (error.code === 'ENOENT') return;
+        throw error;
+      });
+  }
+  return collectionSitesLoaded;
+};
+
+const saveCollectionSites = () => {
+  collectionSitesWriteQueue = collectionSitesWriteQueue.catch(() => {}).then(async () => {
+    await mkdir(dataDirectory, { recursive: true });
+    await writeFile(collectionSitesDataPath, JSON.stringify(collectionSites, null, 2), 'utf8');
+  });
+  return collectionSitesWriteQueue;
 };
 
 const hashPassword = async (password) => {
@@ -301,6 +329,44 @@ const dataPlatforms = {
   },
 };
 
+const validPreferredCollectionTools = new Set(Object.keys(dataPlatforms));
+const appSettingsPath = path.join(dataDirectory, 'app-settings.json');
+let appSettings = { preferredCollectionTool: 'team-collection' };
+let appSettingsLoaded;
+let appSettingsWriteQueue = Promise.resolve();
+
+const loadAppSettings = () => {
+  if (!appSettingsLoaded) {
+    appSettingsLoaded = readFile(appSettingsPath, 'utf8')
+      .then((contents) => {
+        const parsed = JSON.parse(contents);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Application settings file must contain a JSON object');
+        }
+        const preferredCollectionTool = parsed.preferredCollectionTool === undefined
+          ? 'team-collection'
+          : parsed.preferredCollectionTool;
+        if (typeof preferredCollectionTool !== 'string' || !validPreferredCollectionTools.has(preferredCollectionTool)) {
+          throw new Error('Application settings contain an invalid preferred collection tool');
+        }
+        appSettings = { preferredCollectionTool };
+      })
+      .catch((error) => {
+        if (error.code === 'ENOENT') return;
+        throw error;
+      });
+  }
+  return appSettingsLoaded;
+};
+
+const saveAppSettings = () => {
+  appSettingsWriteQueue = appSettingsWriteQueue.catch(() => {}).then(async () => {
+    await mkdir(dataDirectory, { recursive: true });
+    await writeFile(appSettingsPath, JSON.stringify(appSettings, null, 2), 'utf8');
+  });
+  return appSettingsWriteQueue;
+};
+
 const getDataUrl = (provider) => {
   if (provider === 'odk-central') {
     return process.env.ODK_CENTRAL_DATA_URL
@@ -449,6 +515,117 @@ app.get('/api/users', requireRoles('admin'), (req, res) => {
   res.json(users.map(publicUser).sort((a, b) => a.username.localeCompare(b.username)));
 });
 
+app.get('/api/collection-preferences', async (req, res) => {
+  try {
+    await loadAppSettings();
+    res.json(appSettings);
+  } catch (error) {
+    console.error('Could not load collection preferences:', error.message);
+    res.status(500).json({ success: false, error: 'Could not load collection preferences' });
+  }
+});
+
+app.get('/api/collection-sites', async (req, res) => {
+  try {
+    await loadCollectionSites();
+    res.json(collectionSites.slice().sort((a, b) => a.name.localeCompare(b.name)));
+  } catch (error) {
+    console.error('Could not load collection sites:', error.message);
+    res.status(500).json({ success: false, error: 'Could not load the site register' });
+  }
+});
+
+app.post('/api/collection-sites', requireRoles('admin'), async (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const location = typeof req.body?.location === 'string' ? req.body.location.trim() : '';
+  const latitudeValue = req.body?.latitude === '' || req.body?.latitude === undefined || req.body?.latitude === null
+    ? undefined
+    : Number(req.body.latitude);
+  const longitudeValue = req.body?.longitude === '' || req.body?.longitude === undefined || req.body?.longitude === null
+    ? undefined
+    : Number(req.body.longitude);
+
+  if (!name || name.length > 160) {
+    return res.status(400).json({ success: false, error: 'Site name is required and must be 160 characters or fewer' });
+  }
+  if (!location || location.length > 160) {
+    return res.status(400).json({ success: false, error: 'Village/location is required and must be 160 characters or fewer' });
+  }
+  if ((latitudeValue === undefined) !== (longitudeValue === undefined)
+    || (latitudeValue !== undefined
+      && (!Number.isFinite(latitudeValue) || latitudeValue < -90 || latitudeValue > 90
+        || !Number.isFinite(longitudeValue) || longitudeValue < -180 || longitudeValue > 180))) {
+    return res.status(400).json({ success: false, error: 'Enter valid latitude and longitude together, or leave both blank' });
+  }
+
+  try {
+    await loadCollectionSites();
+    if (collectionSites.some((site) => site.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+      return res.status(409).json({ success: false, error: 'That site is already in the register' });
+    }
+    const site = {
+      id: randomUUID(),
+      name,
+      location,
+      ...(latitudeValue !== undefined ? { latitude: latitudeValue, longitude: longitudeValue } : {}),
+    };
+    collectionSites = [...collectionSites, site];
+    try {
+      await saveCollectionSites();
+    } catch (error) {
+      collectionSites = collectionSites.filter((item) => item.id !== site.id);
+      throw error;
+    }
+    res.status(201).json({ success: true, site });
+  } catch (error) {
+    console.error('Could not add collection site:', error.message);
+    res.status(500).json({ success: false, error: 'Could not save the site register' });
+  }
+});
+
+app.delete('/api/collection-sites/:id', requireRoles('admin'), async (req, res) => {
+  try {
+    await loadCollectionSites();
+    const site = collectionSites.find((item) => item.id === req.params.id);
+    if (!site) return res.status(404).json({ success: false, error: 'Site not found' });
+    const previousSites = collectionSites;
+    collectionSites = collectionSites.filter((item) => item.id !== site.id);
+    try {
+      await saveCollectionSites();
+    } catch (error) {
+      collectionSites = previousSites;
+      throw error;
+    }
+    res.json({ success: true, site });
+  } catch (error) {
+    console.error('Could not remove collection site:', error.message);
+    res.status(500).json({ success: false, error: 'Could not update the site register' });
+  }
+});
+
+app.put('/api/collection-preferences', requireRoles('admin'), async (req, res) => {
+  const { preferredCollectionTool } = req.body || {};
+  if (typeof preferredCollectionTool !== 'string' || !validPreferredCollectionTools.has(preferredCollectionTool)) {
+    return res.status(400).json({ success: false, error: 'Choose a valid preferred collection tool' });
+  }
+
+  try {
+    await loadAppSettings();
+    const previousSettings = appSettings;
+    appSettings = { preferredCollectionTool };
+    try {
+      await saveAppSettings();
+    } catch (error) {
+      appSettings = previousSettings;
+      throw error;
+    }
+    res.json(appSettings);
+  } catch (error) {
+    console.error('Could not save collection preferences:', error.message);
+    res.status(500).json({ success: false, error: 'Could not save collection preferences' });
+  }
+});
+
 app.post('/api/users', requireRoles('admin'), async (req, res) => {
   const { username, password, role } = req.body || {};
   if (!validUsername(username)) {
@@ -556,8 +733,8 @@ app.post('/api/collection-records/import', requireRoles('admin'), async (req, re
   const validTypes = ['bmu', 'inspection', 'cooperative'];
   const supportedFields = {
     bmu: ['siteName', 'location', 'latitude', 'longitude', 'members', 'women', 'youth', 'production', 'riskRating', 'notes'],
-    inspection: ['siteName', 'location', 'date', 'status', 'findings'],
-    cooperative: ['name', 'location', 'members', 'women', 'youth', 'production', 'status', 'notes'],
+    inspection: ['siteName', 'location', 'latitude', 'longitude', 'date', 'status', 'findings'],
+    cooperative: ['name', 'location', 'latitude', 'longitude', 'members', 'women', 'youth', 'production', 'status', 'notes'],
   };
   const numericFields = new Set(['latitude', 'longitude', 'members', 'women', 'youth', 'production']);
 
@@ -773,6 +950,24 @@ app.post('/api/collection-records', requireRoles('admin', 'collector'), async (r
   const requiredField = type === 'cooperative' ? 'name' : 'siteName';
   if (typeof cleanFields[requiredField] !== 'string' || !cleanFields[requiredField].trim()) {
     return res.status(400).json({ success: false, error: 'Site or cooperative name is required' });
+  }
+  if (typeof cleanFields.location !== 'string' || !cleanFields.location.trim()) {
+    return res.status(400).json({ success: false, error: 'Village or location is required' });
+  }
+  if (type === 'bmu' || type === 'inspection') {
+    try {
+      await loadCollectionSites();
+    } catch (error) {
+      console.error('Could not validate collection site:', error.message);
+      return res.status(500).json({ success: false, error: 'Could not load the site register' });
+    }
+    const registeredSite = collectionSites.find((site) => site.name === cleanFields.siteName.trim());
+    if (!registeredSite) {
+      return res.status(400).json({ success: false, error: 'Choose a BMU/landing site from the shared site register' });
+    }
+    if (registeredSite.location !== cleanFields.location.trim()) {
+      return res.status(400).json({ success: false, error: 'The selected village does not match the registered site' });
+    }
   }
 
   try {

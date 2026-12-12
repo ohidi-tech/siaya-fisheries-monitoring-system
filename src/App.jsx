@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import 'leaflet/dist/leaflet.css';
 import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import L from 'leaflet';
@@ -30,10 +30,30 @@ const readApiResponse = async (response) => {
 const getMonthKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 const getMonthLabel = (date) => date.toLocaleDateString('en-KE', { month: 'long', year: 'numeric' });
 
+const collectionToolOptions = [
+  { id: 'team-collection', label: 'Built-in Team Collection' },
+  { id: 'odk-central', label: 'ODK Central' },
+  { id: 'kobo', label: 'KoboToolbox' },
+  { id: 'surveycto', label: 'SurveyCTO' },
+  { id: 'ona', label: 'ONA' },
+  { id: 'google-sheets', label: 'Google Sheets' },
+];
+
+const getUniqueOptions = (values) => {
+  const options = new Map();
+  values.forEach((value) => {
+    if (typeof value !== 'string') return;
+    const trimmed = value.trim();
+    const key = trimmed.toLocaleLowerCase();
+    if (trimmed && !options.has(key)) options.set(key, trimmed);
+  });
+  return [...options.values()].sort((a, b) => a.localeCompare(b));
+};
+
 const collectionFormFields = {
   bmu: [
     { key: 'siteName', label: 'BMU / landing-site name', required: true },
-    { key: 'location', label: 'Village / location' },
+    { key: 'location', label: 'Village / location', required: true },
     { key: 'latitude', label: 'Latitude', type: 'number' },
     { key: 'longitude', label: 'Longitude', type: 'number' },
     { key: 'members', label: 'Total members', type: 'number' },
@@ -45,14 +65,18 @@ const collectionFormFields = {
   ],
   inspection: [
     { key: 'siteName', label: 'BMU / site name', required: true },
-    { key: 'location', label: 'Village / location' },
+    { key: 'location', label: 'Village / location', required: true },
+    { key: 'latitude', label: 'Latitude', type: 'number' },
+    { key: 'longitude', label: 'Longitude', type: 'number' },
     { key: 'date', label: 'Inspection date', type: 'date' },
     { key: 'status', label: 'Inspection result', type: 'select', options: ['Passed', 'Needs follow-up', 'Failed'] },
     { key: 'findings', label: 'Findings and required actions', type: 'textarea' },
   ],
   cooperative: [
     { key: 'name', label: 'Cooperative name', required: true },
-    { key: 'location', label: 'Village / location' },
+    { key: 'location', label: 'Village / location', required: true },
+    { key: 'latitude', label: 'Latitude', type: 'number' },
+    { key: 'longitude', label: 'Longitude', type: 'number' },
     { key: 'members', label: 'Total members', type: 'number' },
     { key: 'women', label: 'Women members', type: 'number' },
     { key: 'youth', label: 'Youth members', type: 'number' },
@@ -118,9 +142,20 @@ export default function App() {
   const [platforms, setPlatforms] = useState([]);
   const [collectionType, setCollectionType] = useState('bmu');
   const [collectionForm, setCollectionForm] = useState({});
+  const [collectionSites, setCollectionSites] = useState([]);
+  const [siteDirectoryForm, setSiteDirectoryForm] = useState({ name: '', location: '', latitude: '', longitude: '' });
+  const [siteDirectoryMessage, setSiteDirectoryMessage] = useState(null);
+  const [isSavingSiteDirectory, setIsSavingSiteDirectory] = useState(false);
+  const [removingSiteId, setRemovingSiteId] = useState('');
   const [collectionRecords, setCollectionRecords] = useState([]);
   const [collectionMessage, setCollectionMessage] = useState(null);
   const [isSubmittingRecord, setIsSubmittingRecord] = useState(false);
+  const [isCapturingLocation, setIsCapturingLocation] = useState(false);
+  const [locationCaptureMessage, setLocationCaptureMessage] = useState('');
+  const [preferredCollectionTool, setPreferredCollectionTool] = useState('team-collection');
+  const [draftPreferredCollectionTool, setDraftPreferredCollectionTool] = useState('team-collection');
+  const [preferenceMessage, setPreferenceMessage] = useState(null);
+  const [isSavingCollectionPreference, setIsSavingCollectionPreference] = useState(false);
   const [bmuData, setBmuData] = useState([]);
   const [cooperativeData, setCooperativeData] = useState([]);
   const [inspectionData, setInspectionData] = useState([]);
@@ -259,6 +294,47 @@ export default function App() {
   }, [authUser]);
 
   useEffect(() => {
+    if (!authUser) return undefined;
+    let active = true;
+    const refresh = async () => {
+      try {
+        const response = await fetch('/api/collection-sites');
+        const sites = await readApiResponse(response);
+        if (!response.ok) throw new Error(sites.error || 'Could not load the site register');
+        if (active) setCollectionSites(sites);
+      } catch (error) {
+        if (active) setSiteDirectoryMessage({ success: false, text: error.message });
+      }
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [authUser]);
+
+  useEffect(() => {
+    if (!authUser) return undefined;
+    let active = true;
+    fetch('/api/collection-preferences')
+      .then(async (response) => {
+        const result = await readApiResponse(response);
+        if (!response.ok) throw new Error(result.error || 'Could not load collection preferences');
+        return result;
+      })
+      .then(({ preferredCollectionTool: tool }) => {
+        if (!active) return;
+        setPreferredCollectionTool(tool);
+        setDraftPreferredCollectionTool(tool);
+      })
+      .catch((error) => {
+        if (active) setPreferenceMessage({ success: false, text: error.message });
+      });
+    return () => { active = false; };
+  }, [authUser]);
+
+  useEffect(() => {
     if (!authUser || authUser.role === 'collector') return undefined;
     const loadData = async () => {
       const [bmus, cooperatives, inspections, logs, status, platformList, users] = await Promise.all([
@@ -275,6 +351,7 @@ export default function App() {
         setBmuData(bmus.map((bmu) => ({
           id: bmu._id || bmu.odkId,
           name: bmu.name,
+          location: bmu.location || bmu.rawData?.location || bmu.rawData?.village || '',
           lat: Number(bmu.lat) || 0,
           lng: Number(bmu.lng) || 0,
           members: Number(bmu.members) || 0,
@@ -285,8 +362,18 @@ export default function App() {
           riskRating: bmu.riskRating || 'Medium',
         })));
       }
-      if (Array.isArray(cooperatives)) setCooperativeData(cooperatives);
-      if (Array.isArray(inspections)) setInspectionData(inspections);
+      if (Array.isArray(cooperatives)) {
+        setCooperativeData(cooperatives.map((item) => ({
+          ...item,
+          location: item.location || item.rawData?.location || item.rawData?.village || '',
+        })));
+      }
+      if (Array.isArray(inspections)) {
+        setInspectionData(inspections.map((item) => ({
+          ...item,
+          location: item.location || item.rawData?.location || item.rawData?.village || '',
+        })));
+      }
       if (Array.isArray(logs)) setSyncLogs(logs);
       if (status) setSyncStatus(status);
       if (Array.isArray(platformList.platforms)) setPlatforms(platformList.platforms);
@@ -369,10 +456,112 @@ export default function App() {
       setCollectionRecords((records) => [result.record, ...records]);
       setCollectionMessage({ success: true, text: 'Record saved on this team server.' });
       setCollectionForm({});
+      setLocationCaptureMessage('');
     } catch (error) {
       setCollectionMessage({ success: false, text: error.message });
     } finally {
       setIsSubmittingRecord(false);
+    }
+  };
+
+  const captureGpsPoint = useCallback(() => {
+    if (!window.isSecureContext) {
+      setLocationCaptureMessage('GPS requires a secure HTTPS address on your phone. Open the HTTPS app link and try again.');
+      return;
+    }
+    if (!navigator.geolocation) {
+      setLocationCaptureMessage('GPS location is not available in this browser or device.');
+      return;
+    }
+
+    setIsCapturingLocation(true);
+    setLocationCaptureMessage('Requesting this device’s GPS location…');
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setCollectionForm((form) => ({
+          ...form,
+          latitude: String(coords.latitude),
+          longitude: String(coords.longitude),
+        }));
+        setLocationCaptureMessage(`GPS point captured (accuracy ±${Math.round(coords.accuracy)} m).`);
+        setIsCapturingLocation(false);
+      },
+      (error) => {
+        const messages = {
+          1: 'Location permission was denied. Allow location access in your browser and try again.',
+          2: 'Your current location could not be determined. Check device GPS/location settings and try again.',
+          3: 'Location request timed out. Try again when GPS reception is available.',
+        };
+        setLocationCaptureMessage(messages[error.code] || 'Could not capture your GPS point. Try again.');
+        setIsCapturingLocation(false);
+      },
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!authUser || activePage !== 'collect' || collectionForm.latitude || collectionForm.longitude) return;
+    captureGpsPoint();
+  }, [activePage, authUser, captureGpsPoint, collectionForm.latitude, collectionForm.longitude]);
+
+  const saveCollectionPreference = async (event) => {
+    event.preventDefault();
+    setIsSavingCollectionPreference(true);
+    setPreferenceMessage(null);
+    try {
+      const response = await fetch('/api/collection-preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preferredCollectionTool: draftPreferredCollectionTool }),
+      });
+      const result = await readApiResponse(response);
+      if (!response.ok) throw new Error(result.error || 'Could not save collection preference');
+      setPreferredCollectionTool(result.preferredCollectionTool);
+      setDraftPreferredCollectionTool(result.preferredCollectionTool);
+      setPreferenceMessage({ success: true, text: 'Team collection preference saved.' });
+    } catch (error) {
+      setPreferenceMessage({ success: false, text: error.message });
+    } finally {
+      setIsSavingCollectionPreference(false);
+    }
+  };
+
+  const addCollectionSite = async (event) => {
+    event.preventDefault();
+    setIsSavingSiteDirectory(true);
+    setSiteDirectoryMessage(null);
+    try {
+      const response = await fetch('/api/collection-sites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(siteDirectoryForm),
+      });
+      const result = await readApiResponse(response);
+      if (!response.ok) throw new Error(result.error || 'Could not add this site');
+      setCollectionSites((sites) => [...sites, result.site].sort((a, b) => a.name.localeCompare(b.name)));
+      setSiteDirectoryForm({ name: '', location: '', latitude: '', longitude: '' });
+      setSiteDirectoryMessage({ success: true, text: 'Site added to the shared register.' });
+    } catch (error) {
+      setSiteDirectoryMessage({ success: false, text: error.message });
+    } finally {
+      setIsSavingSiteDirectory(false);
+    }
+  };
+
+  const removeCollectionSite = async (site) => {
+    if (!window.confirm(`Remove ${site.name} from the shared site register?`)) return;
+    setRemovingSiteId(site.id);
+    setSiteDirectoryMessage(null);
+    try {
+      const response = await fetch(`/api/collection-sites/${site.id}`, { method: 'DELETE' });
+      const result = await readApiResponse(response);
+      if (!response.ok) throw new Error(result.error || 'Could not remove this site');
+      setCollectionSites((sites) => sites.filter((item) => item.id !== site.id));
+      setSiteDirectoryMessage({ success: true, text: 'Site removed from the shared register.' });
+    } catch (error) {
+      setSiteDirectoryMessage({ success: false, text: error.message });
+    } finally {
+      setRemovingSiteId('');
     }
   };
 
@@ -551,6 +740,19 @@ export default function App() {
     bmusByName.set(bmu.name.trim().toLowerCase(), bmu);
   });
   const dashboardBmus = [...bmusByName.values()];
+  const cooperativeNameSuggestions = getUniqueOptions([
+    ...cooperativeData.map((cooperative) => cooperative.name),
+    ...collectionRecords
+      .filter((record) => record.type === 'cooperative')
+      .map((record) => record.fields.name),
+  ]);
+  const villageSuggestions = getUniqueOptions([
+    ...collectionSites.map((site) => site.location),
+    ...bmuData.map((bmu) => bmu.location),
+    ...inspectionData.map((inspection) => inspection.location),
+    ...cooperativeData.map((cooperative) => cooperative.location),
+    ...collectionRecords.map((record) => record.fields.location),
+  ]);
   const cooperativeRecords = [
     ...cooperativeData.map((item) => ({ name: item.name, members: Number(item.members) || 0, production: Number(item.production) || 0 })),
     ...collectionRecords.filter((record) => record.type === 'cooperative').map((record) => ({
@@ -692,7 +894,10 @@ export default function App() {
             <section style={{ background: 'white', padding: '22px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
               <h2>Field Data Collection</h2>
               <p style={{ margin: '8px 0 18px', color: '#475569' }}>
-                This built-in form works without ODK credentials. Submissions are saved on this computer and shared with teammates connected to this server.
+                Use the same form regardless of the team&apos;s preferred tool. Submissions are saved on this computer and shared with teammates connected to this server.
+              </p>
+              <p style={{ margin: '0 0 14px', color: '#334155' }}>
+                Team preferred tool: <strong>{collectionToolOptions.find((tool) => tool.id === preferredCollectionTool)?.label || 'Built-in Team Collection'}</strong>. This is a preference only; submissions stay on this team server.
               </p>
               <div style={{ marginBottom: '18px', padding: '12px', borderRadius: '8px', background: '#eff6ff', color: '#1e3a8a' }}>
                 <strong>Share with your team:</strong> Keep this app running, find this computer's IPv4 address with <code>ipconfig</code>, then have teammates on the same Wi-Fi open <code>http://YOUR-IP:5173</code> on their phones or computers.
@@ -706,6 +911,7 @@ export default function App() {
                     onChange={(event) => {
                       setCollectionType(event.target.value);
                       setCollectionForm({});
+                      setLocationCaptureMessage('');
                     }}
                   >
                     <option value="bmu">BMU / Landing site</option>
@@ -717,11 +923,88 @@ export default function App() {
                   </span>
                 </label>
                 <p style={{ margin: '0 0 14px', color: '#475569' }}>Enumerator account: <strong>{authUser.username}</strong></p>
+                <p style={{ margin: '0 0 14px', color: '#475569' }}>
+                  Select the registered BMU/landing site and its village. GPS is captured from this device to map the place you are visiting.
+                </p>
+                {collectionType !== 'cooperative' && collectionSites.length === 0 && (
+                  <p role="alert" style={{ margin: '0 0 14px', padding: '11px', borderRadius: '7px', background: '#fff7ed', color: '#9a3412' }}>
+                    No BMU/landing sites are registered yet. {authUser.role === 'admin' ? (
+                      <button type="button" onClick={() => setActivePage('settings')} style={{ border: 0, background: 'none', color: 'inherit', font: 'inherit', fontWeight: '700', textDecoration: 'underline', cursor: 'pointer' }}>Add the approved list in Settings</button>
+                    ) : 'Ask your administrator to add the approved site list in Settings.'}
+                  </p>
+                )}
+                <div style={{ marginBottom: '16px' }}>
+                  <button
+                    type="button"
+                    onClick={captureGpsPoint}
+                    disabled={isCapturingLocation}
+                    style={{ padding: '10px 14px', border: '1px solid #0f766e', borderRadius: '7px', background: isCapturingLocation ? '#ccfbf1' : '#f0fdfa', color: '#115e59', fontWeight: '700', cursor: isCapturingLocation ? 'wait' : 'pointer' }}
+                  >
+                    {isCapturingLocation ? 'Getting GPS point…' : 'Capture GPS point'}
+                  </button>
+                  <span role="status" aria-live="polite" style={{ display: 'block', marginTop: '6px', color: !locationCaptureMessage ? '#475569' : locationCaptureMessage.startsWith('GPS point captured') ? '#166534' : '#991b1b', fontSize: '0.9rem' }}>
+                    {locationCaptureMessage || 'GPS is requested when this form opens. Allow location access when your phone or tablet prompts. HTTPS is required; the HTTP LAN address does not support GPS.'}
+                  </span>
+                </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: '12px' }}>
-                  {collectionFormFields[collectionType].map((field) => (
-                    <label key={field.key} style={{ display: 'block', marginBottom: '4px', fontWeight: '600' }}>
-                      {field.label}{field.required ? ' *' : ''}
-                      {field.type === 'textarea' ? (
+                  {collectionFormFields[collectionType].map((field) => {
+                    const isSiteField = field.key === 'siteName' && collectionType !== 'cooperative';
+                    const isVillageField = field.key === 'location' && collectionType !== 'cooperative';
+                    const availableSites = collectionSites.filter((site) => (
+                      !collectionForm.location
+                      || site.location.toLocaleLowerCase() === collectionForm.location.toLocaleLowerCase()
+                    ));
+                    const locationOptions = getUniqueOptions(collectionSites.map((site) => site.location));
+                    const suggestions = collectionType === 'cooperative' && field.key === 'location'
+                      ? villageSuggestions
+                      : collectionType === 'cooperative' && field.key === 'name'
+                        ? cooperativeNameSuggestions
+                        : [];
+                    const suggestionListId = `collection-${collectionType}-${field.key}-suggestions`;
+                    return (
+                      <label key={field.key} style={{ display: 'block', marginBottom: '4px', fontWeight: '600' }}>
+                        {field.label}{field.required ? ' *' : ''}
+                        {isSiteField ? (
+                          <select
+                            required={field.required}
+                            value={collectionForm.siteName || ''}
+                            onChange={(event) => {
+                              const site = collectionSites.find((item) => item.name === event.target.value);
+                              setCollectionForm((form) => {
+                                if (!site) return { ...form, siteName: '', location: '' };
+                                const nextForm = { ...form, siteName: site.name, location: site.location };
+                                if ((!form.latitude || !form.longitude) && site.latitude !== undefined && site.longitude !== undefined) {
+                                  nextForm.latitude = String(site.latitude);
+                                  nextForm.longitude = String(site.longitude);
+                                }
+                                return nextForm;
+                              });
+                            }}
+                            style={{ display: 'block', width: '100%', marginTop: '6px', padding: '11px', border: '1px solid #cbd5e1', borderRadius: '7px', background: 'white' }}
+                          >
+                            <option value="">Select BMU / landing site</option>
+                            {availableSites.map((site) => <option key={site.id} value={site.name}>{site.name} — {site.location}</option>)}
+                          </select>
+                        ) : isVillageField ? (
+                          <select
+                            required={field.required}
+                            value={collectionForm.location || ''}
+                            onChange={(event) => {
+                              const location = event.target.value;
+                              setCollectionForm((form) => ({
+                                ...form,
+                                location,
+                                siteName: collectionSites.some((site) => site.name === form.siteName && site.location === location)
+                                  ? form.siteName
+                                  : '',
+                              }));
+                            }}
+                            style={{ display: 'block', width: '100%', marginTop: '6px', padding: '11px', border: '1px solid #cbd5e1', borderRadius: '7px', background: 'white' }}
+                          >
+                            <option value="">Select village / location</option>
+                            {locationOptions.map((location) => <option key={location} value={location}>{location}</option>)}
+                          </select>
+                        ) : field.type === 'textarea' ? (
                         <textarea
                           required={field.required}
                           maxLength="4000"
@@ -730,7 +1013,7 @@ export default function App() {
                           rows="3"
                           style={{ display: 'block', width: '100%', marginTop: '6px', padding: '11px', border: '1px solid #cbd5e1', borderRadius: '7px', font: 'inherit' }}
                         />
-                      ) : field.type === 'select' ? (
+                        ) : field.type === 'select' ? (
                         <select
                           value={collectionForm[field.key] || ''}
                           onChange={(event) => setCollectionForm((form) => ({ ...form, [field.key]: event.target.value }))}
@@ -739,18 +1022,27 @@ export default function App() {
                           <option value="">Select</option>
                           {field.options.map((option) => <option key={option} value={option}>{option}</option>)}
                         </select>
-                      ) : (
+                        ) : (
                         <input
                           required={field.required}
                           type={field.type || 'text'}
+                          list={suggestions.length ? suggestionListId : undefined}
                           step={field.type === 'number' ? 'any' : undefined}
+                          min={field.key === 'latitude' ? '-90' : field.key === 'longitude' ? '-180' : undefined}
+                          max={field.key === 'latitude' ? '90' : field.key === 'longitude' ? '180' : undefined}
                           value={collectionForm[field.key] || ''}
                           onChange={(event) => setCollectionForm((form) => ({ ...form, [field.key]: event.target.value }))}
                           style={{ display: 'block', width: '100%', marginTop: '6px', padding: '11px', border: '1px solid #cbd5e1', borderRadius: '7px' }}
                         />
-                      )}
-                    </label>
-                  ))}
+                        )}
+                        {suggestions.length > 0 && (
+                          <datalist id={suggestionListId}>
+                            {suggestions.map((option) => <option key={option} value={option} />)}
+                          </datalist>
+                        )}
+                      </label>
+                    );
+                  })}
                 </div>
                 <button
                   type="submit"
@@ -1469,10 +1761,80 @@ export default function App() {
             <div style={{ marginTop: '20px' }}>
               <div style={{ marginBottom: '20px', paddingBottom: '20px', borderBottom: '1px solid #e0e0e0' }}>
                 <h3>System Settings</h3>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
-                  <input type="checkbox" defaultChecked style={{ width: '18px', height: '18px' }} />
-                  <span>Enable GPS Monitoring</span>
-                </label>
+                {authUser.role === 'admin' && (
+                  <form onSubmit={saveCollectionPreference} style={{ maxWidth: '520px', margin: '12px 0 20px' }}>
+                    <label style={{ display: 'block', fontWeight: '600' }}>
+                      Preferred data collection tool
+                      <select
+                        value={draftPreferredCollectionTool}
+                        onChange={(event) => setDraftPreferredCollectionTool(event.target.value)}
+                        style={{ display: 'block', width: '100%', marginTop: '6px', padding: '11px', border: '1px solid #cbd5e1', borderRadius: '7px', background: 'white', font: 'inherit' }}
+                      >
+                        {collectionToolOptions.map((tool) => <option key={tool.id} value={tool.id}>{tool.label}</option>)}
+                      </select>
+                    </label>
+                    <p style={{ margin: '7px 0 10px', color: '#64748b' }}>
+                      This team-wide preference does not change the shared form or send data to the selected external service. Submissions continue to be saved in this app.
+                    </p>
+                    <button type="submit" disabled={isSavingCollectionPreference} style={{ padding: '10px 14px', border: 'none', borderRadius: '7px', background: '#1d4ed8', color: 'white', fontWeight: '700', cursor: isSavingCollectionPreference ? 'wait' : 'pointer' }}>
+                      {isSavingCollectionPreference ? 'Saving…' : 'Save preferred tool'}
+                    </button>
+                    {preferenceMessage && (
+                      <p role="status" style={{ margin: '10px 0 0', color: preferenceMessage.success ? '#166534' : '#991b1b' }}>
+                        {preferenceMessage.text}
+                      </p>
+                    )}
+                  </form>
+                )}
+                {authUser.role === 'admin' && (
+                  <section style={{ maxWidth: '900px', margin: '18px 0 24px', padding: '16px', border: '1px solid #cbd5e1', borderRadius: '9px' }}>
+                    <h3 style={{ marginTop: 0 }}>Shared BMU / landing-site register</h3>
+                    <p style={{ color: '#475569' }}>
+                      Add approved site names and villages here. These entries become the phone-friendly dropdown choices for all collectors. Coordinates are optional; GPS can be captured in the field.
+                    </p>
+                    <form onSubmit={addCollectionSite} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: '12px', alignItems: 'end' }}>
+                      <label style={{ fontWeight: '600' }}>
+                        BMU / landing-site name
+                        <input required maxLength="160" value={siteDirectoryForm.name} onChange={(event) => setSiteDirectoryForm((form) => ({ ...form, name: event.target.value }))} style={{ display: 'block', width: '100%', marginTop: '6px', padding: '10px', border: '1px solid #cbd5e1', borderRadius: '7px', font: 'inherit' }} />
+                      </label>
+                      <label style={{ fontWeight: '600' }}>
+                        Village / location
+                        <input required maxLength="160" value={siteDirectoryForm.location} onChange={(event) => setSiteDirectoryForm((form) => ({ ...form, location: event.target.value }))} style={{ display: 'block', width: '100%', marginTop: '6px', padding: '10px', border: '1px solid #cbd5e1', borderRadius: '7px', font: 'inherit' }} />
+                      </label>
+                      <label style={{ fontWeight: '600' }}>
+                        Latitude (optional)
+                        <input type="number" step="any" min="-90" max="90" value={siteDirectoryForm.latitude} onChange={(event) => setSiteDirectoryForm((form) => ({ ...form, latitude: event.target.value }))} style={{ display: 'block', width: '100%', marginTop: '6px', padding: '10px', border: '1px solid #cbd5e1', borderRadius: '7px', font: 'inherit' }} />
+                      </label>
+                      <label style={{ fontWeight: '600' }}>
+                        Longitude (optional)
+                        <input type="number" step="any" min="-180" max="180" value={siteDirectoryForm.longitude} onChange={(event) => setSiteDirectoryForm((form) => ({ ...form, longitude: event.target.value }))} style={{ display: 'block', width: '100%', marginTop: '6px', padding: '10px', border: '1px solid #cbd5e1', borderRadius: '7px', font: 'inherit' }} />
+                      </label>
+                      <button type="submit" disabled={isSavingSiteDirectory} style={{ padding: '11px 14px', border: 'none', borderRadius: '7px', background: '#1d4ed8', color: 'white', fontWeight: '700', cursor: isSavingSiteDirectory ? 'wait' : 'pointer' }}>
+                        {isSavingSiteDirectory ? 'Adding…' : 'Add site'}
+                      </button>
+                    </form>
+                    {siteDirectoryMessage && (
+                      <p role="status" style={{ color: siteDirectoryMessage.success ? '#166534' : '#991b1b' }}>{siteDirectoryMessage.text}</p>
+                    )}
+                    {collectionSites.length ? (
+                      <div style={{ display: 'grid', gap: '8px', marginTop: '14px' }}>
+                        {collectionSites.map((site) => (
+                          <div key={site.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', padding: '10px', borderRadius: '7px', background: '#f8fafc' }}>
+                            <span><strong>{site.name}</strong> — {site.location}{site.latitude !== undefined ? ` (${site.latitude}, ${site.longitude})` : ''}</span>
+                            <button type="button" disabled={Boolean(removingSiteId)} onClick={() => removeCollectionSite(site)} style={{ padding: '7px 10px', border: '1px solid #fecaca', borderRadius: '6px', background: '#fff1f2', color: '#991b1b', fontWeight: '600', cursor: removingSiteId ? 'wait' : 'pointer' }}>
+                              {removingSiteId === site.id ? 'Removing…' : 'Remove'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p style={{ marginBottom: 0, color: '#64748b' }}>No approved sites have been added yet.</p>
+                    )}
+                  </section>
+                )}
+                <p style={{ margin: '12px 0', color: '#475569' }}>
+                  GPS is requested automatically when the Field Data Collection form opens. Phone/tablet browsers require HTTPS and the user&apos;s location permission.
+                </p>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
                   <input type="checkbox" defaultChecked style={{ width: '18px', height: '18px' }} />
                   <span>Email Notifications</span>
