@@ -55,7 +55,7 @@ Allow Node.js on **Private networks** in Windows Firewall if prompted. This deve
 
 ## Reports and CSV imports
 
-- **Reports & Documents** lets you select a month and a year from 2010 through the current year. The selected period updates report labels and CSV filenames; the downloads still use the latest BMU data available in the dashboard.
+- **Reports & Documents** exports saved field submissions for the selected month or year. The CSV includes the submission timestamp, record type, enumerator, site/cooperative, village, GPS coordinates, and every collected form field; an empty period still produces a CSV with its headers and a zero-record count.
 - Administrators can import external CSV files from **Digital Data Sync**. Choose one record type per file, review the detected column mappings, and adjust them before importing. A submission date/time and the record's required name are needed. Imports are limited to 5,000 rows and 8 MB.
 - Map a source ID column to update matching records; rows without a matching ID are added. Duplicate IDs within a file or invalid rows reject the whole import, so correct the CSV and retry.
 - Imported records use the same storage as other field records. Render's free service has no persistent disk, so uploaded data can disappear after a restart or redeploy; keep external backups and configure durable storage before using real collection data.

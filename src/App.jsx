@@ -694,12 +694,42 @@ export default function App() {
   };
 
   const downloadReport = (report) => {
+    const reportRecords = collectionRecords.filter((record) => {
+      const submittedAt = new Date(record.submittedAt);
+      if (Number.isNaN(submittedAt.getTime())) return false;
+      return report.period === 'year'
+        ? String(submittedAt.getFullYear()) === report.date
+        : getMonthKey(submittedAt) === selectedReportMonth;
+    });
+    const commonFields = new Set(['siteName', 'name', 'location', 'latitude', 'longitude']);
+    const additionalFieldKeys = [...new Set(reportRecords.flatMap((record) => Object.keys(record.fields || {})))]
+      .filter((key) => !commonFields.has(key));
+    const headers = [
+      'Submitted at',
+      'Record type',
+      'Enumerator',
+      'Site / cooperative',
+      'Village / location',
+      'Latitude',
+      'Longitude',
+      ...additionalFieldKeys,
+    ];
     const rows = [
-      ['Siaya Fisheries Monitoring Report', report.title],
+      ['Siaya Fisheries Field Data Export', report.title],
       ['Period', report.date],
+      ['Records included', reportRecords.length],
       [],
-      ['BMU', 'Members', 'Women', 'Youth', 'Production (tons/month)', 'Risk Rating'],
-      ...bmuData.map((bmu) => [bmu.name, bmu.members, bmu.women, bmu.youth, bmu.production, bmu.riskRating]),
+      headers,
+      ...reportRecords.map((record) => [
+        record.submittedAt,
+        record.type,
+        record.enumerator,
+        record.fields?.siteName || record.fields?.name || '',
+        record.fields?.location || '',
+        record.fields?.latitude ?? '',
+        record.fields?.longitude ?? '',
+        ...additionalFieldKeys.map((key) => record.fields?.[key] ?? ''),
+      ]),
     ];
     const csv = rows.map((row) => row.map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
@@ -1427,7 +1457,7 @@ export default function App() {
         {activePage === 'reports' && (
           <div style={{ background: 'white', padding: '20px', borderRadius: '12px', boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
             <h2>📄 Reports & Documents</h2>
-            <p style={{ color: '#64748b', margin: '8px 0 15px' }}>Choose a month for the report period. CSV downloads use the latest BMU data currently available.</p>
+            <p style={{ color: '#64748b', margin: '8px 0 15px' }}>Downloads include field submissions from the selected period, with submission date/time, enumerator, location, GPS coordinates, and all collected form fields.</p>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', marginBottom: '15px' }}>
               <div>
                 <label htmlFor="report-month" style={{ display: 'block', marginBottom: '6px', fontWeight: '600' }}>Month</label>
@@ -1472,14 +1502,10 @@ export default function App() {
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(280px,1fr))', gap: '20px', marginTop: '15px' }}>
               {[
-                { title: 'Monthly Report', date: reportMonth, icon: '📋' },
-                { title: 'Production Analysis', date: reportMonth, icon: '📊' },
-                { title: 'Financial Summary', date: reportMonth, icon: '💼' },
-                { title: 'Quality Assessment', date: reportMonth, icon: '✓' },
-                { title: 'Compliance Status', date: reportMonth, icon: '📋' },
-                { title: 'Annual Report', date: reportYear, icon: '📈' },
-              ].map((report, idx) => (
-                <div key={idx} style={{ background: '#f8f9fa', padding: '20px', borderRadius: '8px', cursor: 'pointer', transition: 'all 0.3s', border: '1px solid #e0e0e0' }}>
+                { title: 'Monthly Field Data', date: reportMonth, period: 'month', icon: '📋' },
+                { title: 'Annual Field Data', date: reportYear, period: 'year', icon: '📈' },
+              ].map((report) => (
+                <div key={report.period} style={{ background: '#f8f9fa', padding: '20px', borderRadius: '8px', transition: 'all 0.3s', border: '1px solid #e0e0e0' }}>
                   <p style={{ fontSize: '2em', margin: '0 0 10px 0' }}>{report.icon}</p>
                   <h4 style={{ marginTop: '0', marginBottom: '5px' }}>{report.title}</h4>
                   <p style={{ color: '#666', marginBottom: '15px', fontSize: '0.9em' }}>{report.date}</p>
